@@ -597,7 +597,9 @@ public class InflightBatchManager {
     public void recordRejectedPayees(Long workflowInstanceKey, String json, Long timestamp) {
         String batchId = getBatchId(workflowInstanceKey);
         if (batchId == null || batchId.isBlank()) {
-            logger.warn("Batch workflow {}: rejectedPayees arrived before its batchId; not recorded", workflowInstanceKey);
+            // expected when it's set at process start (PHEE-490): recorded when the batch ID arrives
+            logger.debug("Batch workflow {}: rejectedPayees arrived before its batchId; recorded when the batch ID arrives",
+                    workflowInstanceKey);
             return;
         }
         Date when = timestamp == null ? new Date() : new Date(timestamp);
@@ -608,7 +610,7 @@ public class InflightBatchManager {
             transferRepository.save(updatedExistingRecord(transfer, batchId));
         }
         if (!transfers.isEmpty()) {
-            logger.info("Batch workflow {}: {} payees the account lookup left out recorded as failed", workflowInstanceKey, transfers.size());
+            logger.info("Batch workflow {}: {} rejected rows recorded as failed", workflowInstanceKey, transfers.size());
         }
     }
 
