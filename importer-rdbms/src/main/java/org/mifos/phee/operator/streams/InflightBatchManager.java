@@ -612,6 +612,17 @@ public class InflightBatchManager {
         }
     }
 
+    /**
+     * Records a {@code rejectedPayees} value that arrived before the batch ID, once the batch ID is known. At process
+     * start Zeebe creates the variables in no fixed order, so a value set then (the rows bulk-processor's intake checks
+     * left out, PHEE-490) could come first and was dropped. The value is read from the stored variables, so this also
+     * works after a restart; recording it again is harmless, since each row is keyed on its request ID.
+     */
+    public void recordStoredRejectedPayees(Long workflowInstanceKey) {
+        storedRow(workflowInstanceKey, "rejectedPayees")
+                .ifPresent(v -> recordRejectedPayees(workflowInstanceKey, v.getValue(), v.getTimestamp()));
+    }
+
     /** The FAILED transfers for a {@code rejectedPayees} value; none for a value that isn't a list of them. */
     static List<Transfer> rejectedPayeeTransfers(String json, String batchId, Long workflowInstanceKey, Date when, String payerDfspId) {
         List<Transfer> transfers = new ArrayList<>();
