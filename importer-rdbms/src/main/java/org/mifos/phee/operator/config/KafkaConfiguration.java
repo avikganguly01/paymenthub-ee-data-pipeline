@@ -36,14 +36,12 @@ public class KafkaConfiguration {
     @Value("${kafka.brokers}")
     private String kafkaBrokers;
 
-    @Value("kafka.consumer-group")
+    // The Kafka Streams application.id: it names the consumer group whose offsets say where the import has got to.
+    // This read the literal "kafka.consumer-group" (no ${}), so every importer has run under that name; the shipped
+    // value is that same name, so reading the setting moves nothing and nothing is re-imported (#29 / #50).
+    // Changing it starts the import again from the topic's reset point.
+    @Value("${kafka.consumer-group}")
     private String consumerGroup;
-
-    @Value("kafka.username")
-    private String kafkaUserName;
-
-    @Value("kafka.password")
-    private String kafkaPassword;
 
 
     @Bean

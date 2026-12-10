@@ -1,6 +1,8 @@
 kafka:
   brokers: "kafka:9092"
-  consumer-group: ch1
+  # The Kafka Streams application.id (and consumer group). Every importer so far has run under this name,
+  # because the code read it as a literal: keep it, or the new group re-imports the topic (#29 / #50).
+  consumer-group: kafka.consumer-group
 #  To be used when auth is enabled in kafka
 #  username: "admin"
 #  password: "admin"
