@@ -1,5 +1,6 @@
 package org.mifos.phee.operator.streams;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.jayway.jsonpath.DocumentContext;
 import org.mifos.phee.operator.config.TransferTransformerConfig;
 import org.mifos.phee.operator.entity.batch.BatchRepository;
@@ -27,7 +28,6 @@ import org.springframework.data.util.Pair;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import javax.sql.DataSource;
 import java.util.List;
 import java.util.Optional;
 
@@ -79,10 +79,11 @@ public class StreamsSetup {
     @PostConstruct
     public void setup() {
         logger.info("setting up kafka streams on topic `{}`", importerKafkaProperties.topic());
-        // One record at a time, in the topic's order. The records were grouped into session windows by key, but the
-        // exporter keys each record by its partition and position, so every window held one record: the grouping
-        // only delayed each record by the window's gap and could hand them on out of order (#28). PHEE-525 handles
-        // a record that arrives twice or late.
+        // One record at a time, in the topic's order (#28). The records were grouped into session windows by key, but
+        // the exporter keys each record by its partition and position, so every window held one record and the
+        // grouping aggregated nothing. Its grace period of zero also dropped any record whose timestamp was more than
+        // the window's gap behind the stream (an expired window); such a record is imported now. PHEE-525 handles a
+        // record that arrives twice or late.
         streamsBuilder.stream(importerKafkaProperties.topic(), Consumed.with(STRING_SERDE, STRING_SERDE)).foreach(this::process);
     }
 
@@ -91,90 +92,75 @@ public class StreamsSetup {
             logger.warn("skipping processing, null record for key: {}", key);
             return;
         }
-
-        String bpmn;
-        String tenantName;
-
-        DocumentContext sample = JsonPathReader.parse(record);
         try {
+            DocumentContext sample = JsonPathReader.parse(record);
             Pair<String, String> bpmnAndTenant = retrieveTenant(sample);
-            bpmn = bpmnAndTenant.getFirst();
-            tenantName = bpmnAndTenant.getSecond();
+            String bpmn = bpmnAndTenant.getFirst();
+            String tenantName = bpmnAndTenant.getSecond();
             logger.trace("resolving tenant server connection for tenant: {}", tenantName);
-            DataSource tenant = tenantsService.getTenantDataSource(tenantName);
-            ThreadLocalContextUtil.setTenant(tenant);
+            ThreadLocalContextUtil.setTenant(tenantsService.getTenantDataSource(tenantName));
             ThreadLocalContextUtil.setTenantName(tenantName);
-        } catch (Exception e) {
-            logger.error("failed to process record: {}", record, e);
-            return;
-        }
 
-        try {
-            if (transferTransformerConfig.findFlow(bpmn).isEmpty()) {
+            Optional<TransferTransformerConfig.Flow> config = transferTransformerConfig.findFlow(bpmn);
+            if (config.isEmpty()) {
                 logger.warn("skip saving flow information, no configured flow found for bpmn: {}", bpmn);
                 return;
             }
-            Optional<TransferTransformerConfig.Flow> config = transferTransformerConfig.findFlow(bpmn);
             String flowType = getTypeForFlow(config);
-
             logger.debug("processing key: {}", key);
-
-            transactionTemplate.executeWithoutResult(status -> {
-                try {
-                    DocumentContext recordDocument = JsonPathReader.parse(record);
-                    logger.debug("from kafka: {}", recordDocument.jsonString());
-
-                    String valueType = recordDocument.read("$.valueType", String.class);
-                    logger.debug("processing {} event", valueType);
-
-                    Long workflowKey = recordDocument.read("$.value.processDefinitionKey");
-                    Long workflowInstanceKey = recordDocument.read("$.value.processInstanceKey");
-                    Long timestamp = recordDocument.read("$.timestamp");
-                    String bpmnElementType = recordDocument.read("$.value.bpmnElementType");
-                    String elementId = recordDocument.read("$.value.elementId");
-                    logger.debug("Processing document of type {}", valueType);
-
-                    List<Object> entities = switch (valueType) {
-                        case "DEPLOYMENT", "VARIABLE_DOCUMENT", "WORKFLOW_INSTANCE" -> List.of();
-                        case "PROCESS_INSTANCE" -> {
-                            yield recordParser.processWorkflowInstance(recordDocument, bpmn, workflowInstanceKey, timestamp, bpmnElementType, elementId, flowType, sample);
-                        }
-
-                        case "JOB" -> {
-                            yield recordParser.processTask(recordDocument, workflowInstanceKey, valueType, workflowKey, timestamp);
-                        }
-
-                        case "VARIABLE" -> {
-                            yield recordParser.processVariable(recordDocument, bpmn, workflowInstanceKey, workflowKey, timestamp, flowType, sample);
-                        }
-
-                        case "INCIDENT" -> {
-                            yield recordParser.processIncident(timestamp, flowType, bpmn, sample, workflowInstanceKey);
-                        }
-
-                        default -> throw new IllegalStateException("Unexpected event type: " + valueType);
-                    };
-                    if (entities.size() != 0) {
-                        logger.debug("Saving {} entities", entities.size());
-                        entities.forEach(entity -> {
-                            if (entity instanceof Variable) {
-                                variableRepository.save((Variable) entity);
-                            } else if (entity instanceof Task) {
-                                taskRepository.save((Task) entity);
-                            } else {
-                                throw new IllegalStateException("Unexpected entity type: " + entity.getClass());
-                            }
-                        });
-                    }
-                } catch (Exception e) {
-                    logger.error("failed to parse record: {}", record, e);
-                }
-            });
+            // One transaction per record, with nothing caught inside it: a record that fails part-way leaves nothing
+            // behind. A failure inside used to be logged and the rest committed, so a transfer row could be saved
+            // half-updated, or a failed save turned the commit into an UnexpectedRollbackException.
+            transactionTemplate.executeWithoutResult(status -> importRecord(record, bpmn, flowType, sample));
         } catch (Exception e) {
-            logger.error("failed to process record for key: {}", key, e);
-
+            // the key (partition-position) finds the record on the topic; the record itself carries payer and payee
+            // identifiers, so it isn't logged. Parsing is inside the try too: a record that isn't JSON used to throw
+            // out of the stream and stop the importer for every tenant.
+            logger.error("failed to import record {}; skipped", key, e);
         } finally {
             ThreadLocalContextUtil.clear();
+        }
+    }
+
+    private void importRecord(String record, String bpmn, String flowType, DocumentContext sample) {
+        DocumentContext recordDocument = JsonPathReader.parse(record);
+        logger.debug("from kafka: {}", recordDocument.jsonString());
+
+        String valueType = recordDocument.read("$.valueType", String.class);
+        logger.debug("processing {} event", valueType);
+
+        Long workflowKey = recordDocument.read("$.value.processDefinitionKey");
+        Long workflowInstanceKey = recordDocument.read("$.value.processInstanceKey");
+        Long timestamp = recordDocument.read("$.timestamp");
+        String bpmnElementType = recordDocument.read("$.value.bpmnElementType");
+        String elementId = recordDocument.read("$.value.elementId");
+
+        List<Object> entities;
+        try {
+            entities = switch (valueType) {
+                case "DEPLOYMENT", "VARIABLE_DOCUMENT", "WORKFLOW_INSTANCE" -> List.of();
+                case "PROCESS_INSTANCE" -> recordParser.processWorkflowInstance(recordDocument, bpmn, workflowInstanceKey, timestamp,
+                        bpmnElementType, elementId, flowType, sample);
+                case "JOB" -> recordParser.processTask(recordDocument, workflowInstanceKey, valueType, workflowKey, timestamp);
+                case "VARIABLE" -> recordParser.processVariable(recordDocument, bpmn, workflowInstanceKey, workflowKey, timestamp, flowType,
+                        sample);
+                case "INCIDENT" -> recordParser.processIncident(timestamp, flowType, bpmn, sample, workflowInstanceKey);
+                default -> throw new IllegalStateException("Unexpected event type: " + valueType);
+            };
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("Unreadable " + valueType + " record", e);
+        }
+        if (!entities.isEmpty()) {
+            logger.debug("Saving {} entities", entities.size());
+            entities.forEach(entity -> {
+                if (entity instanceof Variable variable) {
+                    variableRepository.save(variable);
+                } else if (entity instanceof Task task) {
+                    taskRepository.save(task);
+                } else {
+                    throw new IllegalStateException("Unexpected entity type: " + entity.getClass());
+                }
+            });
         }
     }
 
