@@ -1,5 +1,7 @@
 package org.mifos.phee.operator.streams;
 
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import java.util.ArrayList;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -453,14 +455,35 @@ public class InflightBatchManager {
      * the outcomes for good, leaving the rows ongoing.
      */
     public void recordClosedLoopOutcomesFile(Long workflowInstanceKey, String value, Long timestamp) {
-        if (recordOutcomesFile(workflowInstanceKey, value, timestamp)) {
-            pendingOutcomes.remove(workflowInstanceKey);
-        } else {
-            pendingOutcomes.merge(workflowInstanceKey, new PendingOutcomes(value, timestamp, ThreadLocalContextUtil.getTenantName(), 1),
-                    (earlier, now) -> new PendingOutcomes(value, timestamp, earlier.tenant(), earlier.attempts() + 1));
-            logger.warn("Batch workflow {}: the paying bank's outcomes ({}) couldn't be recorded yet; tried again shortly", workflowInstanceKey,
-                    value);
+        String tenant = ThreadLocalContextUtil.getTenantName();
+        if (!recordOutcomesFile(workflowInstanceKey, value, timestamp)) {
+            keepPending(workflowInstanceKey, value, timestamp, tenant);
+            return;
         }
+        // The rows are written in the caller's transaction: the file is done with only once that commits. Removed
+        // straight away, a rollback after this left nothing to retry and the rows ongoing (PHEE-500 review).
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            pendingOutcomes.remove(workflowInstanceKey);
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+
+            @Override
+            public void afterCompletion(int status) {
+                if (status == STATUS_COMMITTED) {
+                    pendingOutcomes.remove(workflowInstanceKey);
+                } else {
+                    keepPending(workflowInstanceKey, value, timestamp, tenant);
+                }
+            }
+        });
+    }
+
+    private void keepPending(Long workflowInstanceKey, String value, Long timestamp, String tenant) {
+        pendingOutcomes.merge(workflowInstanceKey, new PendingOutcomes(value, timestamp, tenant, 1),
+                (earlier, now) -> new PendingOutcomes(value, timestamp, earlier.tenant(), earlier.attempts() + 1));
+        logger.warn("Batch workflow {}: the paying bank's outcomes ({}) couldn't be recorded yet; tried again shortly", workflowInstanceKey,
+                value);
     }
 
     /** The outcomes files not read yet, by batch workflow. */

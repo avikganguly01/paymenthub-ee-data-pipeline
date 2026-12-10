@@ -77,6 +77,7 @@ class StreamsSetupProcessTest {
         assertEquals(List.of("commit"), outcomes);
         assertEquals(List.of("greenbank"), tenantsSeen);
         assertNull(ThreadLocalContextUtil.getTenant());
+        assertNull(ThreadLocalContextUtil.getTenantName());
     }
 
     @Test
@@ -87,6 +88,7 @@ class StreamsSetupProcessTest {
 
         assertEquals(List.of("rollback"), outcomes);
         assertNull(ThreadLocalContextUtil.getTenant());
+        assertNull(ThreadLocalContextUtil.getTenantName());
     }
 
     @Test
@@ -95,6 +97,7 @@ class StreamsSetupProcessTest {
 
         assertEquals(List.of(), outcomes);
         assertNull(ThreadLocalContextUtil.getTenant());
+        assertNull(ThreadLocalContextUtil.getTenantName());
     }
 
     @Test
@@ -102,6 +105,19 @@ class StreamsSetupProcessTest {
         assertDoesNotThrow(() -> setup.process("1-13", null));
 
         assertEquals(List.of(), outcomes);
+    }
+
+    /** PHEE-500 review: the tenant name was one static for every thread, so another thread's tenant leaked in. */
+    @Test
+    void anotherThreadsTenantNameDoesNotLeakIntoThisOne() throws Exception {
+        ThreadLocalContextUtil.setTenantName("greenbank");
+        Thread other = new Thread(() -> ThreadLocalContextUtil.setTenantName("redbank"));
+        other.start();
+        other.join();
+
+        assertEquals("greenbank", ThreadLocalContextUtil.getTenantName());
+        ThreadLocalContextUtil.clear();
+        assertNull(ThreadLocalContextUtil.getTenantName());
     }
 
     private static void set(Object target, String name, Object value) throws ReflectiveOperationException {

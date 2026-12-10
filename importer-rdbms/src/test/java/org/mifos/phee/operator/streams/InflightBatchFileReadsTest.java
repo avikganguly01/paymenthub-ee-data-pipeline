@@ -582,4 +582,32 @@ class InflightBatchFileReadsTest {
         assertEquals(TransferStatus.COMPLETED, saved.get("r1").getStatus());
         assertEquals(0, manager.pendingOutcomes().size());
     }
+
+    @Test
+    void anOutcomesFileRecordedInATransactionThatRollsBackIsKeptForTheRetry() throws Exception {
+        // PHEE-500 review: the file was dropped from the retry list before the rows were committed, so a rollback left
+        // nothing to retry and the rows ongoing
+        Map<String, Transfer> saved = new LinkedHashMap<>();
+        RowsCsv csv = new RowsCsv();
+        csv.rows = List.of(closedLoop("r1"));
+        set("csvFileService", csv);
+        set("transferRepository", repository(saved));
+        set("variableRepository", variables(Map.of()));
+        set("fileTransferService", withOutcomesFile("{\"statuses\":{\"r1\":\"COMPLETED\"}}"));
+        manager.storeBatchFileName(7L, "batch_sub-batch-redbank.csv");
+        manager.storeBatchId(7L, "B-7");
+
+        org.springframework.transaction.support.TransactionSynchronizationManager.initSynchronization();
+        try {
+            manager.recordClosedLoopOutcomesFile(7L, "Outcomes_batch_sub-batch-redbank.json", 3000L);
+            for (org.springframework.transaction.support.TransactionSynchronization sync : org.springframework.transaction.support.TransactionSynchronizationManager
+                    .getSynchronizations()) {
+                sync.afterCompletion(org.springframework.transaction.support.TransactionSynchronization.STATUS_ROLLED_BACK);
+            }
+        } finally {
+            org.springframework.transaction.support.TransactionSynchronizationManager.clearSynchronization();
+        }
+
+        assertEquals(1, manager.pendingOutcomes().get(7L).attempts());
+    }
 }
