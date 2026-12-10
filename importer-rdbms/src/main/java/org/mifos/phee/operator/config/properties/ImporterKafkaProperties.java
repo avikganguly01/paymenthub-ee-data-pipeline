@@ -5,14 +5,13 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.validation.annotation.Validated;
 
 /**
- * Which topic the importer reads and how wide the aggregation window is.
+ * Which topic the importer reads.
  *
  * <p>
- * aggreationWindowSeconds is spelled the way the property is spelled, typo included
- * ({@code importer.kafka.aggreation-window-seconds}). Fixing the spelling would be a rename of a
- * property a deployment may set, so it is left exactly as it is.
+ * {@code importer.kafka.aggreation-window-seconds} (typo included) set the width of a session window the importer no
+ * longer uses (#28): a deployment that still sets it is not refused, the value is just not read.
  * </p>
  */
 @Validated
 @ConfigurationProperties(prefix = "importer.kafka")
-public record ImporterKafkaProperties(@NotNull String topic, @NotNull Integer aggreationWindowSeconds) {}
+public record ImporterKafkaProperties(@NotNull String topic) {}

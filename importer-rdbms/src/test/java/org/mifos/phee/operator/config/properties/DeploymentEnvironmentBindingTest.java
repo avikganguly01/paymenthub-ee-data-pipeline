@@ -75,12 +75,11 @@ class DeploymentEnvironmentBindingTest {
     }
 
     @Test
-    void keepsTheMisspelledAggregationWindowName() {
-        // importer.kafka.aggreation-window-seconds, typo and all
+    void aDeploymentThatStillSetsTheOldAggregationWindowStillBinds() {
+        // importer.kafka.aggreation-window-seconds (typo and all) sized the session window dropped in #28
         ImporterKafkaProperties kafka = propertiesOf("importer.kafka.topic", "zeebe-export",
                 "importer.kafka.aggreation-window-seconds", "2").bind("importer.kafka", ImporterKafkaProperties.class).get();
 
         assertEquals("zeebe-export", kafka.topic());
-        assertEquals(2, kafka.aggreationWindowSeconds());
     }
 }
