@@ -64,6 +64,11 @@ class RecordParserBatchTimesTest {
             public void checkWorkerIdAndUpdateTransferData(Batch b, Long workflowInstanceKey, Long timestamp, boolean processEnd) {
                 // transfer bookkeeping is not what this test is about
             }
+
+            @Override
+            public void closeUnreportedClosedLoopRows(Long workflowInstanceKey, Long timestamp, String failure) {
+                // nor is this
+            }
         };
         Field field = RecordParser.class.getDeclaredField("inflightBatchManager");
         field.setAccessible(true);

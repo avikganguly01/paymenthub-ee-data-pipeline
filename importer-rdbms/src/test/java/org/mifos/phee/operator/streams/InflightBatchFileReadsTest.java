@@ -213,7 +213,8 @@ class InflightBatchFileReadsTest {
                         saved.put(t.getTransactionId(), t);
                         yield t;
                     }
-                    case "findByTransactionIdAndBatchId" -> Optional.ofNullable(saved.get((String) args[0]));
+                    case "findByTransactionIdAndBatchId" -> Optional.ofNullable(saved.get((String) args[0]))
+                            .filter(t -> args[1] == null || args[1].equals(t.getBatchId()));
                     case "findAllByWorkflowInstanceKeyAndCompletedAtIsNull" -> {
                         List<Transfer> open = new ArrayList<>();
                         for (Transfer t : saved.values()) {
@@ -246,7 +247,9 @@ class InflightBatchFileReadsTest {
         csv.rows = List.of(closedLoop("r1")); // account lookup dropped r2's payee
         manager.checkWorkerIdAndUpdateTransferData(batch, 7L, 5000L, true);
 
-        assertEquals(new Date(5000L), saved.get("r1").getCompletedAt());
+        // PHEE-486: no outcome from the paying bank, so r1 isn't closed, nor made COMPLETED from the batch's counters
+        assertEquals(TransferStatus.IN_PROGRESS, saved.get("r1").getStatus());
+        assertNull(saved.get("r1").getCompletedAt());
         assertEquals(TransferStatus.FAILED, saved.get("r2").getStatus());
         assertEquals(new Date(5000L), saved.get("r2").getCompletedAt());
         assertEquals(InflightBatchManager.NOT_IN_FINAL_FILE, saved.get("r2").getErrorInformation());
@@ -332,5 +335,251 @@ class InflightBatchFileReadsTest {
         manager.storeBatchFileName(14L, "current.csv");
 
         assertEquals("current.csv", manager.getBatchFileName(14L));
+    }
+
+    // ── PHEE-486: a handed-off CLOSEDLOOP batch's rows take the paying bank's outcome ──
+
+    @Test
+    void anUpperCaseClosedLoopRowIsRecorded_inProgressUntilThePayingBankReports() throws Exception {
+        Map<String, Transfer> saved = new LinkedHashMap<>();
+        RowsCsv csv = new RowsCsv();
+        Transaction row = closedLoop("r1");
+        row.setPaymentMode("CLOSEDLOOP");
+        row.setBatchId("S-7");
+        csv.rows = List.of(row);
+        set("csvFileService", csv);
+        set("transferRepository", repository(saved));
+        manager.storeBatchFileName(7L, "batch_sub-batch-redbank.csv");
+        manager.storeBatchId(7L, "B-7");
+
+        manager.checkWorkerIdAndUpdateTransferData(new Batch(7L), 7L, 1000L, false);
+
+        assertEquals(TransferStatus.IN_PROGRESS, saved.get("r1").getStatus());
+        assertEquals("S-7", saved.get("r1").getBatchId(), "under its sub-batch, which the batch's figures count");
+        assertNull(saved.get("r1").getCompletedAt());
+    }
+
+    @Test
+    void thePayingBanksOutcomesAreRecorded_aFailedRowWithItsReason() throws Exception {
+        Map<String, Transfer> saved = new LinkedHashMap<>();
+        RowsCsv csv = new RowsCsv();
+        csv.rows = List.of(closedLoop("r1"), closedLoop("r2"), closedLoop("r3"));
+        set("csvFileService", csv);
+        set("transferRepository", repository(saved));
+        set("variableRepository", variables(Map.of("7/requestIdErrorMap", "{\"r2\":\"payee is not a customer of redbank\"}")));
+        manager.storeBatchFileName(7L, "batch_sub-batch-redbank.csv");
+        manager.storeBatchId(7L, "B-7");
+
+        manager.recordClosedLoopOutcomes(7L, "requestIdStatusMap", "{\"r1\":\"COMPLETED\",\"r2\":\"FAILED\"}", 3000L);
+
+        assertEquals(TransferStatus.COMPLETED, saved.get("r1").getStatus());
+        assertEquals(new Date(3000L), saved.get("r1").getCompletedAt());
+        assertEquals(TransferStatus.FAILED, saved.get("r2").getStatus());
+        assertEquals("payee is not a customer of redbank", saved.get("r2").getErrorInformation());
+        assertEquals(TransferStatus.IN_PROGRESS, saved.get("r3").getStatus(), "not reported yet");
+        assertNull(saved.get("r3").getCompletedAt());
+    }
+
+    @Test
+    void anotherListingOfTheFileKeepsAReportedOutcome() throws Exception {
+        Map<String, Transfer> saved = new LinkedHashMap<>();
+        RowsCsv csv = new RowsCsv();
+        Transaction row = closedLoop("r1");
+        row.setBatchId("S-7"); // bulk-processor writes the sub-batch IDs into the rows of both files
+        csv.rows = List.of(row);
+        set("csvFileService", csv);
+        set("transferRepository", repository(saved));
+        set("variableRepository", variables(Map.of()));
+        manager.storeBatchFileName(7L, "batch_sub-batch-redbank.csv");
+        manager.storeBatchId(7L, "B-7");
+        manager.recordClosedLoopOutcomes(7L, "requestIdStatusMap", "{\"r1\":\"COMPLETED\"}", 3000L);
+
+        // the parent workflow lists its own file at its end, under the parent batch ID, with no outcomes of its own
+        manager.storeBatchFileName(8L, "batch.csv");
+        manager.storeBatchId(8L, "B-7");
+        manager.checkWorkerIdAndUpdateTransferData(new Batch(8L), 8L, 9000L, true);
+
+        assertEquals(TransferStatus.COMPLETED, saved.get("r1").getStatus());
+        assertEquals(new Date(3000L), saved.get("r1").getCompletedAt());
+        assertEquals("S-7", saved.get("r1").getBatchId());
+    }
+
+    @Test
+    void reasonsArrivingAfterTheStatusesAreRecorded() throws Exception {
+        Map<String, Transfer> saved = new LinkedHashMap<>();
+        RowsCsv csv = new RowsCsv();
+        csv.rows = List.of(closedLoop("r1"));
+        set("csvFileService", csv);
+        set("transferRepository", repository(saved));
+        set("variableRepository", (org.mifos.phee.operator.entity.variable.VariableRepository) Proxy.newProxyInstance(
+                org.mifos.phee.operator.entity.variable.VariableRepository.class.getClassLoader(),
+                new Class<?>[] {org.mifos.phee.operator.entity.variable.VariableRepository.class},
+                (proxy, method, args) -> "requestIdStatusMap".equals(args[1])
+                        ? Optional.of(new org.mifos.phee.operator.entity.variable.Variable().withName("requestIdStatusMap")
+                                .withValue("{\"r1\":\"FAILED\"}").withTimestamp(3000L))
+                        : Optional.empty()));
+        manager.storeBatchFileName(7L, "batch_sub-batch-redbank.csv");
+        manager.storeBatchId(7L, "B-7");
+
+        manager.recordClosedLoopOutcomes(7L, "requestIdErrorMap", "{\"r1\":\"account closed\"}", 4000L);
+
+        assertEquals(TransferStatus.FAILED, saved.get("r1").getStatus());
+        assertEquals("account closed", saved.get("r1").getErrorInformation());
+        assertEquals(new Date(3000L), saved.get("r1").getCompletedAt(), "when the status arrived");
+    }
+
+    @Test
+    void aFailedWorkflowClosesItsUnreportedRows_aReportedOneKeepsItsOutcome() throws Exception {
+        Map<String, Transfer> saved = new LinkedHashMap<>();
+        RowsCsv csv = new RowsCsv();
+        csv.rows = List.of(closedLoop("r1"), closedLoop("r2"));
+        set("csvFileService", csv);
+        set("transferRepository", repository(saved));
+        set("variableRepository", variables(Map.of()));
+        manager.storeBatchFileName(7L, "batch_sub-batch-redbank.csv");
+        manager.storeBatchId(7L, "B-7");
+        manager.recordClosedLoopOutcomes(7L, "requestIdStatusMap", "{\"r1\":\"COMPLETED\"}", 3000L);
+
+        manager.closeUnreportedClosedLoopRows(7L, 9000L, "Failed Batch Request: Event_fail (NO_DESTINATION_BATCH)");
+
+        assertEquals(TransferStatus.COMPLETED, saved.get("r1").getStatus());
+        assertEquals(TransferStatus.FAILED, saved.get("r2").getStatus());
+        assertEquals(new Date(9000L), saved.get("r2").getCompletedAt());
+        assertEquals("No outcome from the paying bank (Failed Batch Request: Event_fail (NO_DESTINATION_BATCH))",
+                saved.get("r2").getErrorInformation());
+    }
+
+    @Test
+    void outcomesBeforeAnyStatusMapRecordNothing() throws Exception {
+        set("variableRepository", variables(Map.of()));
+        manager.storeBatchFileName(7L, "batch.csv");
+
+        manager.recordClosedLoopOutcomes(7L, "requestIdErrorMap", "{\"r1\":\"x\"}", 3000L);
+
+        assertEquals(0, files.downloads);
+    }
+
+    @Test
+    void aBatchHandedOffToThisBankListsNoClosedLoopRows_channelRecordsThePayments() throws Exception {
+        Map<String, Transfer> saved = new LinkedHashMap<>();
+        RowsCsv csv = new RowsCsv();
+        csv.rows = List.of(closedLoop("r1"));
+        set("csvFileService", csv);
+        set("transferRepository", repository(saved));
+        set("variableRepository", variables(Map.of("7/programBatchId", "PROGRAMME-1")));
+        manager.storeBatchFileName(7L, "batch_sub-batch-2.csv");
+        manager.storeBatchId(7L, "B-7");
+
+        manager.checkWorkerIdAndUpdateTransferData(new Batch(7L), 7L, 1000L, true);
+
+        assertEquals(Map.of(), saved);
+    }
+
+    @Test
+    void aRowShowsThePayingBanksPayment_notTheProgrammeBankPayingThePayeesBank() throws Exception {
+        Map<String, Transfer> saved = new LinkedHashMap<>();
+        RowsCsv csv = new RowsCsv();
+        Transaction row = closedLoop("r1");
+        row.setPayerIdentifier("0413509790"); // the programme's account at the programme bank
+        csv.rows = List.of(row);
+        set("csvFileService", csv);
+        set("transferRepository", repository(saved));
+        set("variableRepository", variables(Map.of("7/requestIdPartiesMap",
+                "{\"r1\":{\"payerDfspId\":\"redbank\",\"payerPartyId\":\"0423810475\",\"payerPartyIdType\":\"MSISDN\","
+                        + "\"payeeDfspId\":\"redbank\",\"payeePartyId\":\"0423810478\",\"payeePartyIdType\":\"MSISDN\"}}")));
+        manager.storeBatchFileName(7L, "batch_sub-batch-redbank.csv");
+        manager.storeBatchId(7L, "B-7");
+
+        // before the paying bank reports: no payer claimed
+        manager.checkWorkerIdAndUpdateTransferData(new Batch(7L), 7L, 1000L, false);
+        assertNull(saved.get("r1").getPayerDfspId(), "this bank didn't pay it");
+        assertEquals("0495822412", saved.get("r1").getPayeePartyId(), "the file's payee, until the paying bank reports");
+
+        manager.recordClosedLoopOutcomes(7L, "requestIdStatusMap", "{\"r1\":\"COMPLETED\"}", 3000L);
+        Transfer paid = saved.get("r1");
+        assertEquals("redbank", paid.getPayerDfspId());
+        assertEquals("0423810475", paid.getPayerPartyId(), "the programme's account at the paying bank");
+        assertEquals("redbank", paid.getPayeeDfspId());
+        assertEquals("0423810478", paid.getPayeePartyId());
+
+        // the parent lists the file again, with nothing reported to it: what the paying bank reported stays
+        manager.storeBatchFileName(8L, "batch.csv");
+        manager.storeBatchId(8L, "B-7");
+        manager.checkWorkerIdAndUpdateTransferData(new Batch(8L), 8L, 9000L, true);
+        assertEquals("redbank", saved.get("r1").getPayerDfspId());
+        assertEquals("0423810475", saved.get("r1").getPayerPartyId());
+        assertEquals("0423810478", saved.get("r1").getPayeePartyId());
+    }
+
+    /** The batch file as before, and an outcomes file with the given content. */
+    private static FileTransferService withOutcomesFile(String json) {
+        return (fileName, bucket) -> {
+            if (!fileName.startsWith("Outcomes_")) {
+                return "/tmp/batch.csv";
+            }
+            try {
+                java.nio.file.Path path = java.nio.file.Files.createTempFile("outcomes", ".json");
+                java.nio.file.Files.writeString(path, json);
+                return path.toString();
+            } catch (java.io.IOException e) {
+                throw new IllegalStateException(e);
+            }
+        };
+    }
+
+    @Test
+    void thePayingBanksOutcomesAreReadFromTheFileConnectorBulkNames() throws Exception {
+        // PHEE-486: a large hand-off's outcomes didn't fit one Zeebe message as variables
+        Map<String, Transfer> saved = new LinkedHashMap<>();
+        RowsCsv csv = new RowsCsv();
+        csv.rows = List.of(closedLoop("r1"), closedLoop("r2"));
+        set("csvFileService", csv);
+        set("transferRepository", repository(saved));
+        set("variableRepository", variables(Map.of()));
+        set("fileTransferService", withOutcomesFile("{\"statuses\":{\"r1\":\"COMPLETED\",\"r2\":\"FAILED\"},"
+                + "\"errors\":{\"r2\":\"account closed\"},\"parties\":{\"r1\":{\"payerDfspId\":\"redbank\"}}}"));
+        manager.storeBatchFileName(7L, "batch_sub-batch-redbank.csv");
+        manager.storeBatchId(7L, "B-7");
+
+        manager.recordClosedLoopOutcomesFile(7L, "\"Outcomes_batch_sub-batch-redbank.json\"", 3000L);
+
+        assertEquals(TransferStatus.COMPLETED, saved.get("r1").getStatus());
+        assertEquals("redbank", saved.get("r1").getPayerDfspId());
+        assertEquals(TransferStatus.FAILED, saved.get("r2").getStatus());
+        assertEquals("account closed", saved.get("r2").getErrorInformation());
+    }
+
+    @Test
+    void anOutcomesFileThatIsntAnObjectRecordsNothing() {
+        assertEquals(0, InflightBatchManager.parseOutcomes("[1,2]", 1L).statuses().size());
+        assertEquals(0, InflightBatchManager.parseOutcomes("not json", 1L).statuses().size());
+        assertEquals(1, InflightBatchManager.parseOutcomes("{\"statuses\":{\"r1\":\"COMPLETED\"}}", 1L).statuses().size());
+    }
+
+    @Test
+    void anOutcomesFileThatCantBeReadIsKeptAndRecordedWhenItCanBe() throws Exception {
+        // PHEE-486 review: a failed read lost the outcomes for good, and the rows stayed ongoing
+        Map<String, Transfer> saved = new LinkedHashMap<>();
+        RowsCsv csv = new RowsCsv();
+        csv.rows = List.of(closedLoop("r1"));
+        set("csvFileService", csv);
+        set("transferRepository", repository(saved));
+        set("variableRepository", variables(Map.of()));
+        FileTransferService readable = withOutcomesFile("{\"statuses\":{\"r1\":\"COMPLETED\"}}");
+        boolean[] storeDown = { true };
+        set("fileTransferService", (FileTransferService) (name, bucket) -> storeDown[0] && name.startsWith("Outcomes_") ? null
+                : readable.downloadFile(name, bucket));
+        manager.storeBatchFileName(7L, "batch_sub-batch-redbank.csv");
+        manager.storeBatchId(7L, "B-7");
+
+        manager.recordClosedLoopOutcomesFile(7L, "Outcomes_batch_sub-batch-redbank.json", 3000L);
+        assertEquals(1, manager.pendingOutcomes().get(7L).attempts());
+        assertNull(saved.get("r1"));
+
+        storeDown[0] = false;
+        manager.recordClosedLoopOutcomesFile(7L, "Outcomes_batch_sub-batch-redbank.json", 3000L);
+
+        assertEquals(TransferStatus.COMPLETED, saved.get("r1").getStatus());
+        assertEquals(0, manager.pendingOutcomes().size());
     }
 }

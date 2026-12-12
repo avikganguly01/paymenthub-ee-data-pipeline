@@ -99,4 +99,36 @@ class RejectedPayeesTest {
 
         assertTrue(rows.isEmpty());
     }
+
+    @Test
+    void aRowRejectedBeforeACLOSEDLOOPHandOffIsFiledUnderItsSubBatch() {
+        // PHEE-486: under the batch it was counted twice, there and in the sub-batch's figures
+        List<Transfer> transfers = InflightBatchManager.rejectedPayeeTransfers("[{\"instructionID\":\"r1\",\"status\":\"RJCT\","
+                + "\"reasonCode\":\"AM04\",\"failureReason\":\"short\",\"amount\":\"10\",\"currency\":\"USD\","
+                + "\"subBatchId\":\"sub-1\"},{\"instructionID\":\"r2\",\"reasonCode\":\"AC03\"}]", "batch-1", 42L, new Date(0), "greenbank");
+
+        assertEquals("sub-1", transfers.get(0).getBatchId());
+        assertEquals("RJCT AM04: short", transfers.get(0).getErrorInformation());
+        assertEquals("batch-1", transfers.get(1).getBatchId());
+    }
+
+    @Test
+    void aRowTheBatchFileListedUnderTheBatchMovesToItsSubBatchWhenRejectedBeforeTheHandOff() throws Exception {
+        // PHEE-486 review: looked up under the sub-batch only, the listed row stayed ongoing beside a new failed one
+        Map<String, Transfer> rows = new HashMap<>();
+        InflightBatchManager manager = manager(rows);
+        manager.storeBatchId(42L, "batch-1");
+        Transfer listed = new Transfer();
+        listed.setTransactionId("r1");
+        listed.setBatchId("batch-1");
+        listed.setStatus(TransferStatus.IN_PROGRESS);
+        rows.put("r1|batch-1", listed);
+
+        manager.recordRejectedPayees(42L, "[{\"instructionID\":\"r1\",\"status\":\"RJCT\",\"reasonCode\":\"AM04\","
+                + "\"failureReason\":\"short\",\"subBatchId\":\"sub-1\"}]", 1_000L);
+
+        assertTrue(rows.values().stream().allMatch(t -> t == listed), "one row, the listed one, updated in place");
+        assertEquals("sub-1", listed.getBatchId());
+        assertEquals(TransferStatus.FAILED, listed.getStatus());
+    }
 }

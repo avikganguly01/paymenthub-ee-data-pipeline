@@ -1,12 +1,10 @@
 package org.mifos.phee.operator.util;
 
-import org.mifos.phee.operator.entity.batch.Batch;
 import org.mifos.phee.operator.entity.batch.Transaction;
 import org.mifos.phee.operator.entity.transfer.Transfer;
 import org.mifos.phee.operator.entity.transfer.TransferStatus;
 
 import java.math.BigDecimal;
-import java.util.Objects;
 
 public final class BatchFormatToTransferMapper {
 
@@ -61,40 +59,6 @@ public final class BatchFormatToTransferMapper {
             status = TransferStatus.UNKNOWN;
         }
         transfer.setStatus(status);
-
-        return transfer;
-    }
-
-    public static Transfer updateTransferUsingBatchDetails(Transfer transfer, Batch batch) {
-        if (batch == null) {
-            return transfer;
-        }
-
-        if (transfer.getStatus() == TransferStatus.UNKNOWN) {
-            if (batch.getCompletedAt() != null) {
-                transfer.setStatus(TransferStatus.COMPLETED);
-            } else {
-                if (batch.getTotalTransactions() != null && batch.getCompleted() != null) {
-                    if (Objects.equals(batch.getTotalTransactions(), batch.getCompleted())) {
-                        transfer.setStatus(TransferStatus.COMPLETED);
-                    }
-                }
-                if (batch.getCompleted() != null && batch.getTotalTransactions() != null
-                        && batch.getCompleted().longValue() == batch.getTotalTransactions().longValue()) {
-                    transfer.setStatus(TransferStatus.COMPLETED);
-                } else if (batch.getOngoing() != null && batch.getOngoing() != 0 && batch.getCompletedAt() == null) {
-                    transfer.setStatus(TransferStatus.IN_PROGRESS);
-                } else if (batch.getFailed() != null) {
-                    transfer.setStatus(TransferStatus.FAILED);
-                } else {
-                    transfer.setStatus(TransferStatus.IN_PROGRESS);
-                }
-            }
-        }
-
-        if (batch.getStartedAt() != null) {
-            transfer.setStartedAt(batch.getStartedAt());
-        }
 
         return transfer;
     }

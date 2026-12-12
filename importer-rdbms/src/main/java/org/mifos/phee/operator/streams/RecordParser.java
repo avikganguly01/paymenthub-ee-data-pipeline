@@ -157,6 +157,10 @@ public class RecordParser {
                     logger.warn("Batch {} ended at failure event {}", batch.getBatchId(), elementId);
                     batch.setNote(failedNote(elementId, storedValue(workflowInstanceKey, "errorCode"),
                             storedValue(workflowInstanceKey, "errorDescription")));
+                    // no outcome will come for a CLOSEDLOOP row still unreported: it would stay ongoing (PHEE-486)
+                    inflightBatchManager.closeUnreportedClosedLoopRows(workflowInstanceKey, timestamp,
+                            failedNote(elementId, storedValue(workflowInstanceKey, "errorCode"),
+                                    storedValue(workflowInstanceKey, "errorDescription")));
                 }
             }
             constantTransformers.forEach(it -> applyTransformer(batch, null, null, it));
@@ -271,6 +275,17 @@ public class RecordParser {
         if (variableName.equals("rejectedPayees")) {
             // the payees the batch account lookup left out, counted in the batch's figures as failed (PHEE-542)
             inflightBatchManager.recordRejectedPayees(workflowInstanceKey, value, timestamp);
+        }
+
+        if (variableName.equals(InflightBatchManager.STATUS_MAP) || variableName.equals(InflightBatchManager.ERROR_MAP)
+                || variableName.equals(InflightBatchManager.PARTIES_MAP)) {
+            // the paying bank's outcome of each row of a handed-off CLOSEDLOOP batch (PHEE-486)
+            inflightBatchManager.recordClosedLoopOutcomes(workflowInstanceKey, variableName, value, timestamp);
+        }
+
+        if (variableName.equals(InflightBatchManager.OUTCOMES_FILE)) {
+            // the same outcomes, in a file in the bucket: as variables, a large hand-off's didn't fit (PHEE-486)
+            inflightBatchManager.recordClosedLoopOutcomesFile(workflowInstanceKey, value, timestamp);
         }
 
         if (variableName.equals("failedTransactionFile")) {
