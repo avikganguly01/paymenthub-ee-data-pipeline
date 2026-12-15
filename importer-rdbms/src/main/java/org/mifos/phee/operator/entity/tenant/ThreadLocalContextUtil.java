@@ -25,7 +25,10 @@ import javax.sql.DataSource;
 public class ThreadLocalContextUtil {
 
     private static final ThreadLocal<DataSource> tenantcontext = new ThreadLocal<>();
-    private static String tenantName;
+    // per thread, like the data source: a plain static was shared by every thread and never cleared, so the
+    // outcome-retry scheduler set it to its tenant while the stream thread was importing another tenant's record,
+    // and that record's transfers were stamped with the wrong payer DFSP (PHEE-500 review)
+    private static final ThreadLocal<String> tenantName = new ThreadLocal<>();
     public static void setTenant(final DataSource dataSource) {
         Assert.notNull(dataSource, "tenant dataSource cannot be null");
         tenantcontext.set(dataSource);
@@ -37,13 +40,14 @@ public class ThreadLocalContextUtil {
 
     public static void clear() {
         tenantcontext.remove();
+        tenantName.remove();
     }
 
     public static String getTenantName() {
-        return tenantName;
+        return tenantName.get();
     }
 
-    public static void setTenantName(String tenantName) {
-        ThreadLocalContextUtil.tenantName = tenantName;
+    public static void setTenantName(String name) {
+        tenantName.set(name);
     }
 }
