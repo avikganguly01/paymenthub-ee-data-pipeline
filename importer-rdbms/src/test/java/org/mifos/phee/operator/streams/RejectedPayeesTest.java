@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigDecimal;
+import org.mifos.phee.operator.entity.variable.Variable;
 import org.mifos.phee.operator.entity.variable.VariableRepository;
 import org.mifos.phee.operator.entity.transfer.TransferRepository;
 import org.mifos.phee.operator.config.properties.InflightBatchProperties;
@@ -96,6 +97,45 @@ class RejectedPayeesTest {
                 new Class<?>[] { VariableRepository.class }, (proxy, method, args) -> Optional.empty()));
 
         manager.recordRejectedPayees(43L, JSON, 1_000L);
+
+        assertTrue(rows.isEmpty());
+    }
+
+    /** PHEE-490: a value set at process start can come before the batch ID; it is recorded once the batch ID is known. */
+    @Test
+    void aValueThatCameBeforeTheBatchIdIsRecordedWhenTheBatchIdArrives() throws Exception {
+        Map<String, Transfer> rows = new HashMap<>();
+        InflightBatchManager manager = manager(rows);
+        Variable stored = new Variable().withWorkflowInstanceKey(44L).withName("rejectedPayees").withValue(JSON).withTimestamp(2_000L);
+        Field variables = InflightBatchManager.class.getDeclaredField("variableRepository");
+        variables.setAccessible(true);
+        variables.set(manager, Proxy.newProxyInstance(VariableRepository.class.getClassLoader(),
+                new Class<?>[] { VariableRepository.class }, (proxy, method, args) -> "rejectedPayees".equals(args[1])
+                        ? Optional.of(stored) : Optional.empty()));
+
+        manager.recordRejectedPayees(44L, JSON, 2_000L);
+        assertTrue(rows.isEmpty());
+
+        manager.storeBatchId(44L, "batch-4");
+        manager.recordStoredRejectedPayees(44L);
+
+        assertEquals(1, rows.size());
+        Transfer t = rows.values().iterator().next();
+        assertEquals("batch-4", t.getBatchId());
+        assertEquals(new Date(2_000L), t.getStartedAt());
+    }
+
+    @Test
+    void noStoredValueRecordsNothing() throws Exception {
+        Map<String, Transfer> rows = new HashMap<>();
+        InflightBatchManager manager = manager(rows);
+        Field variables = InflightBatchManager.class.getDeclaredField("variableRepository");
+        variables.setAccessible(true);
+        variables.set(manager, Proxy.newProxyInstance(VariableRepository.class.getClassLoader(),
+                new Class<?>[] { VariableRepository.class }, (proxy, method, args) -> Optional.empty()));
+        manager.storeBatchId(45L, "batch-5");
+
+        manager.recordStoredRejectedPayees(45L);
 
         assertTrue(rows.isEmpty());
     }
