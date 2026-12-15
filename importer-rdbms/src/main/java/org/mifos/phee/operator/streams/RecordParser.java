@@ -297,6 +297,8 @@ public class RecordParser {
         if (variableName.equals("batchId")) {
             logger.info("store batchid {} in tempDocStore for instance {}", strip(value), workflowInstanceKey);
             inflightBatchManager.storeBatchId(workflowInstanceKey, value);
+            // a rejectedPayees value that came before the batch ID (PHEE-490)
+            inflightBatchManager.recordStoredRejectedPayees(workflowInstanceKey);
         }
 
         logger.debug("finding transformers for bpmn: {} and variable: {}", bpmn, variableName);

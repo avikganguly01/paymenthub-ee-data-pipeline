@@ -631,7 +631,9 @@ public class InflightBatchManager {
     public void recordRejectedPayees(Long workflowInstanceKey, String json, Long timestamp) {
         String batchId = getBatchId(workflowInstanceKey);
         if (batchId == null || batchId.isBlank()) {
-            logger.warn("Batch workflow {}: rejectedPayees arrived before its batchId; not recorded", workflowInstanceKey);
+            // expected when it's set at process start (PHEE-490): recorded when the batch ID arrives
+            logger.debug("Batch workflow {}: rejectedPayees arrived before its batchId; recorded when the batch ID arrives",
+                    workflowInstanceKey);
             return;
         }
         Date when = timestamp == null ? new Date() : new Date(timestamp);
@@ -642,8 +644,19 @@ public class InflightBatchManager {
             transferRepository.save(updatedExistingRecord(transfer, batchId));
         }
         if (!transfers.isEmpty()) {
-            logger.info("Batch workflow {}: {} payees the account lookup left out recorded as failed", workflowInstanceKey, transfers.size());
+            logger.info("Batch workflow {}: {} rejected rows recorded as failed", workflowInstanceKey, transfers.size());
         }
+    }
+
+    /**
+     * Records a {@code rejectedPayees} value that arrived before the batch ID, once the batch ID is known. At process
+     * start Zeebe creates the variables in no fixed order, so a value set then (the rows bulk-processor's intake checks
+     * left out, PHEE-490) could come first and was dropped. The value is read from the stored variables, so this also
+     * works after a restart; recording it again is harmless, since each row is keyed on its request ID.
+     */
+    public void recordStoredRejectedPayees(Long workflowInstanceKey) {
+        storedRow(workflowInstanceKey, "rejectedPayees")
+                .ifPresent(v -> recordRejectedPayees(workflowInstanceKey, v.getValue(), v.getTimestamp()));
     }
 
     /** The FAILED transfers for a {@code rejectedPayees} value; none for a value that isn't a list of them. */
