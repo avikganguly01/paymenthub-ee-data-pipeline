@@ -113,11 +113,12 @@ public class RecordParser {
             } else if ("EVENT".equals(recordType) && "END_EVENT".equals(bpmnElementType) && "ELEMENT_COMPLETED".equals(intent)) {
                 logger.info("finishing transfer for processInstanceKey: {} at elementId: {}", workflowInstanceKey, elementId);
                 transfer.setCompletedAt(new Date(timestamp));
-                if (StringUtils.isNotEmpty(elementId) && elementId.contains("Failed")) {
-                    transfer.setStatus(TransferStatus.FAILED);
-                } else {
-                    transfer.setStatus(TransferStatus.COMPLETED);
-                }
+                transfer.setStatus(transferStatusFor(bpmnElementType, intent, elementId));
+            } else if (transferStatusFor(bpmnElementType, intent, elementId) instanceof TransferStatus waiting) {
+                // the flow waits for an operator: UNKNOWN or EXCEPTION until the decision reaches an end event (PHEE-477)
+                logger.warn("transfer for processInstanceKey: {} is {} at elementId: {}, operator decision needed",
+                        workflowInstanceKey, waiting, elementId);
+                transfer.setStatus(waiting);
             }
             constantTransformers.forEach(it -> applyTransformer(transfer, null, null, it));
             transferRepository.save(transfer);
@@ -208,6 +209,41 @@ public class RecordParser {
     String storedValue(Long workflowInstanceKey, String name) {
         return variableRepository.findFirstByWorkflowInstanceKeyAndNameOrderByTimestampDesc(workflowInstanceKey, name).map(Variable::getValue)
                 .filter(v -> !"null".equals(v)).orElse(null);
+    }
+
+    /** Element ids containing this mark the point where a transfer's outcome is unknown (PHEE-477). */
+    static final String STATUS_UNKNOWN_MARKER = "StatusUnknown";
+
+    /**
+     * Element ids containing this mark a point where the transfer's outcome is known but Payment Hub's own booking failed
+     * (the account system couldn't book or release the payer's funds), and an operator has to decide (PHEE-477).
+     */
+    static final String STATUS_EXCEPTION_MARKER = "StatusException";
+
+    /**
+     * The transfer status a process-instance event of a transfer flow implies, or null if it implies none.
+     * <ul>
+     * <li>an end event completing: FAILED if its id contains "Failed", else COMPLETED</li>
+     * <li>an element whose id contains "StatusUnknown" activating: UNKNOWN. Payment Hub doesn't know whether the
+     * switch committed the transfer, the payer's hold is still in place, and an operator has to decide.</li>
+     * <li>an element whose id contains "StatusException" activating: EXCEPTION. The outcome is known, but booking or
+     * releasing the payer's funds failed, and an operator has to decide.</li>
+     * </ul>
+     */
+    static TransferStatus transferStatusFor(String bpmnElementType, String intent, String elementId) {
+        if ("END_EVENT".equals(bpmnElementType) && "ELEMENT_COMPLETED".equals(intent)) {
+            return isFailedEnd(bpmnElementType, intent, elementId) ? TransferStatus.FAILED : TransferStatus.COMPLETED;
+        }
+        if (!"ELEMENT_ACTIVATED".equals(intent) || StringUtils.isEmpty(elementId)) {
+            return null;
+        }
+        if (elementId.contains(STATUS_UNKNOWN_MARKER)) {
+            return TransferStatus.UNKNOWN;
+        }
+        if (elementId.contains(STATUS_EXCEPTION_MARKER)) {
+            return TransferStatus.EXCEPTION;
+        }
+        return null;
     }
 
     /** True for a completing end event whose id contains "Failed", the convention transfers already use. */
