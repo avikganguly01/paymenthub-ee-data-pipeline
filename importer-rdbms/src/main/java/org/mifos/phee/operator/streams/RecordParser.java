@@ -114,9 +114,8 @@ public class RecordParser {
                 logger.info("finishing transfer for processInstanceKey: {} at elementId: {}", workflowInstanceKey, elementId);
                 transfer.setCompletedAt(new Date(timestamp));
                 transfer.setStatus(transferStatusFor(bpmnElementType, intent, elementId));
-            } else if (transferStatusFor(bpmnElementType, intent, elementId) != null) {
+            } else if (transferStatusFor(bpmnElementType, intent, elementId) instanceof TransferStatus waiting) {
                 // the flow waits for an operator: UNKNOWN or EXCEPTION until the decision reaches an end event (PHEE-477)
-                TransferStatus waiting = transferStatusFor(bpmnElementType, intent, elementId);
                 logger.warn("transfer for processInstanceKey: {} is {} at elementId: {}, operator decision needed",
                         workflowInstanceKey, waiting, elementId);
                 transfer.setStatus(waiting);
@@ -212,7 +211,6 @@ public class RecordParser {
                 .filter(v -> !"null".equals(v)).orElse(null);
     }
 
-    /** True for a completing end event whose id contains "Failed", the convention transfers already use. */
     /** Element ids containing this mark the point where a transfer's outcome is unknown (PHEE-477). */
     static final String STATUS_UNKNOWN_MARKER = "StatusUnknown";
 
@@ -248,6 +246,7 @@ public class RecordParser {
         return null;
     }
 
+    /** True for a completing end event whose id contains "Failed", the convention transfers already use. */
     static boolean isFailedEnd(String bpmnElementType, String intent, String elementId) {
         return "END_EVENT".equals(bpmnElementType) && "ELEMENT_COMPLETED".equals(intent)
                 && StringUtils.isNotEmpty(elementId) && elementId.contains("Failed");
