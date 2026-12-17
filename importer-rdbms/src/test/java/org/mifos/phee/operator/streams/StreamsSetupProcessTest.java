@@ -1,7 +1,7 @@
 package org.mifos.phee.operator.streams;
 
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 import com.jayway.jsonpath.DocumentContext;
@@ -12,6 +12,7 @@ import java.util.List;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mifos.phee.operator.streams.failure.ImportProcessor;
 import org.mifos.phee.operator.config.TransferTransformerConfig;
 import org.mifos.phee.operator.entity.tenant.ThreadLocalContextUtil;
 import org.mifos.phee.operator.tenants.TenantsService;
@@ -38,6 +39,7 @@ class StreamsSetupProcessTest {
     private final List<String> tenantsSeen = new ArrayList<>();
     private StreamsSetup setup;
     private RuntimeException variableFailure;
+    private boolean unknownTenant;
 
     @BeforeEach
     void setUp() throws ReflectiveOperationException {
@@ -47,7 +49,7 @@ class StreamsSetupProcessTest {
             @Override
             public DataSource getTenantDataSource(String tenantIdentifier) {
                 tenantsSeen.add(tenantIdentifier);
-                return TENANT;
+                return unknownTenant ? null : TENANT;
             }
         });
         TransferTransformerConfig flows = new TransferTransformerConfig();
@@ -72,7 +74,7 @@ class StreamsSetupProcessTest {
 
     @Test
     void aRecordThatImportsIsCommitted() {
-        setup.process("1-10", VARIABLE_RECORD);
+        setup.importRecord("1-10", VARIABLE_RECORD, new ImportProcessor.ImportDetails());
 
         assertEquals(List.of("commit"), outcomes);
         assertEquals(List.of("greenbank"), tenantsSeen);
@@ -84,7 +86,8 @@ class StreamsSetupProcessTest {
     void aRecordThatFailsPartWayIsRolledBackNotCommittedAndTheTenantIsCleared() {
         variableFailure = new IllegalStateException("transfer saved, then the variable failed");
 
-        assertDoesNotThrow(() -> setup.process("1-11", VARIABLE_RECORD));
+        // PHEE-554: the failure is thrown, for ImportProcessor to retry or dead-letter, not swallowed
+        assertThrows(IllegalStateException.class, () -> setup.importRecord("1-11", VARIABLE_RECORD, new ImportProcessor.ImportDetails()));
 
         assertEquals(List.of("rollback"), outcomes);
         assertNull(ThreadLocalContextUtil.getTenant());
@@ -92,8 +95,8 @@ class StreamsSetupProcessTest {
     }
 
     @Test
-    void aRecordThatIsntJsonIsSkippedAndDoesntStopTheStream() {
-        assertDoesNotThrow(() -> setup.process("1-12", "not json {"));
+    void aRecordThatIsntJsonFailsBeforeAnyTransaction() {
+        assertThrows(RuntimeException.class, () -> setup.importRecord("1-12", "not json {", new ImportProcessor.ImportDetails()));
 
         assertEquals(List.of(), outcomes);
         assertNull(ThreadLocalContextUtil.getTenant());
@@ -101,10 +104,40 @@ class StreamsSetupProcessTest {
     }
 
     @Test
-    void aNullRecordIsSkipped() {
-        assertDoesNotThrow(() -> setup.process("1-13", null));
+    void aTenantWithNoDatabaseIsAFailureNotANullDataSource() {
+        unknownTenant = true;
 
+        IllegalStateException thrown = assertThrows(IllegalStateException.class,
+                () -> setup.importRecord("1-13", VARIABLE_RECORD, new ImportProcessor.ImportDetails()));
+
+        assertEquals("No database is configured for tenant greenbank", thrown.getMessage());
         assertEquals(List.of(), outcomes);
+        assertNull(ThreadLocalContextUtil.getTenant());
+    }
+
+    /** PHEE-554: a JOB record imported twice (a replaced thread, a replay) leaves one task row, not two. */
+    @Test
+    void aTaskImportedTwiceIsStoredOnce() throws ReflectiveOperationException {
+        List<org.mifos.phee.operator.entity.task.Task> saved = new ArrayList<>();
+        set(setup, "taskRepository", java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[] { org.mifos.phee.operator.entity.task.TaskRepository.class }, (proxy, method, args) -> switch (method.getName()) {
+                    case "save" -> {
+                        saved.add((org.mifos.phee.operator.entity.task.Task) args[0]);
+                        yield args[0];
+                    }
+                    case "existsByWorkflowInstanceKeyAndRecordPosition" -> saved.stream()
+                            .anyMatch(t -> t.getWorkflowInstanceKey().equals(args[0]) && t.getRecordPosition().equals(args[1]));
+                    default -> throw new UnsupportedOperationException(method.getName());
+                }));
+        String job = """
+                {"valueType":"JOB","position":4321,"intent":"CREATED","timestamp":1796770206000,"value":{"bpmnProcessId":"PayerFundTransfer-greenbank",
+                 "processDefinitionKey":2251799813685249,"processInstanceKey":2251799813685250,"type":"payer-block-funds","elementId":"block"}}""";
+
+        setup.importRecord("1-20", job, new ImportProcessor.ImportDetails());
+        setup.importRecord("1-20", job, new ImportProcessor.ImportDetails());
+
+        assertEquals(1, saved.size());
+        assertEquals(4321L, saved.get(0).getRecordPosition());
     }
 
     /** PHEE-500 review: the tenant name was one static for every thread, so another thread's tenant leaked in. */
