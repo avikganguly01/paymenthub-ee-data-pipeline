@@ -26,6 +26,15 @@ public final class ImportFailures {
 
     /** Whether any exception in the cause chain (EclipseLink wraps the SQLException) is a transient one. */
     public static boolean isTransient(Throwable failure) {
+        // a wrong password (28000) or a missing schema (42000: unknown database) also arrives as a failed connection
+        // or transaction, but waiting won't fix it: retried, it would stop every tenant's import for good (review)
+        Set<Throwable> checked = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Throwable t = failure; t != null && checked.add(t); t = next(t)) {
+            if (t instanceof SQLException sql && sql.getSQLState() != null
+                    && (sql.getSQLState().startsWith("28") || "42000".equals(sql.getSQLState()))) {
+                return false;
+            }
+        }
         Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
         for (Throwable t = failure; t != null && seen.add(t); t = next(t)) {
             if (t instanceof TransientDataAccessException || t instanceof RecoverableDataAccessException

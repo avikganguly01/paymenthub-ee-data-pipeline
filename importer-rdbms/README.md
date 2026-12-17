@@ -44,6 +44,10 @@ The script reports how many records it copied (`--dry-run` lists them). Replay d
 importer-es and other consumers never see a record twice. A record that fails again goes back to the dead-letter topic
 with `replay-count` raised by one.
 
+**Deploy order:** the bff (tenant migration V49, `tasks.RECORD_POSITION`) before this importer. Otherwise every JOB
+record fails on the missing column, counts as permanent and is dead-lettered (replay them after the bff is up). A wrong
+database password or a missing schema is permanent too: fix the configuration, then replay.
+
 **Importing a record twice changes nothing.** A replaced thread re-imports up to one commit interval (1 s) of records,
 and a replay re-imports by design. Variables already ignore an older record (PHEE-525). A task (a JOB record) is skipped
 if a row with its workflow instance key and record position is stored (bff tenant migration V49).

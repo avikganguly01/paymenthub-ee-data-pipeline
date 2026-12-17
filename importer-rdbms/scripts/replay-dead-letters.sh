@@ -58,8 +58,15 @@ work=$(mktemp)
 trap 'rm -f "$work"' EXIT
 
 # headers<TAB>key<TAB>value, one record per line (the exporter writes compact JSON, so a value has no raw newline or tab)
+# the topic must be reachable: with a wrong --bootstrap the consumer would just read nothing, and "replayed 0" would
+# look like there was nothing to replay
+"$bin/kafka-topics.sh" --bootstrap-server "$bootstrap" --describe --topic "$dlq" >/dev/null || {
+  echo "can't describe $dlq on $bootstrap" >&2
+  exit 1
+}
+# it exits non-zero when --timeout-ms ends the read, which is how every read ends: its errors still show
 "$bin/kafka-console-consumer.sh" --bootstrap-server "$bootstrap" --topic "$dlq" --from-beginning --timeout-ms 10000 \
-  --property print.headers=true --property print.key=true --property key.separator="$tab" 2>/dev/null > "$work" || true
+  --property print.headers=true --property print.key=true --property key.separator="$tab" > "$work" || true
 
 selected=$(mktemp)
 trap 'rm -f "$work" "$selected"' EXIT

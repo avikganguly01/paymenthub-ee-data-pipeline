@@ -32,4 +32,15 @@ import org.springframework.validation.annotation.Validated;
 @ConfigurationProperties(prefix = "importer.failure")
 public record ImportFailureProperties(@NotBlank String retryTopic, @NotBlank String deadLetterTopic, @NotNull Duration initialBackoff,
         @NotNull Duration maxBackoff, @NotNull Duration inPlaceRetryLimit, @NotNull Duration unreadyAfter, @NotNull Duration topicRetention,
-        @Min(1) int topicReplicas) {}
+        @Min(1) int topicReplicas) {
+
+    public ImportFailureProperties {
+        // a zero wait would retry a down database in a tight loop (review)
+        if (initialBackoff != null && (initialBackoff.isNegative() || initialBackoff.isZero())) {
+            throw new IllegalArgumentException("importer.failure.initial-backoff must be positive");
+        }
+        if (initialBackoff != null && maxBackoff != null && maxBackoff.compareTo(initialBackoff) < 0) {
+            throw new IllegalArgumentException("importer.failure.max-backoff must be at least initial-backoff");
+        }
+    }
+}

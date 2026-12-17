@@ -33,6 +33,11 @@ class ImportFailuresTest {
         assertFalse(ImportFailures.isTransient(new IllegalStateException("No database is configured for tenant nobank")));
         assertFalse(ImportFailures.isTransient(new SQLException("unknown column", "42S22", 1054)));
         assertFalse(ImportFailures.isTransient(null));
+        // a failed connection that waiting won't fix: wrong password, unknown database
+        assertFalse(ImportFailures.isTransient(new CannotCreateTransactionException("no connection",
+                DatabaseException.sqlException(new SQLException("Access denied", "28000", 1045)))));
+        assertFalse(ImportFailures.isTransient(new CannotCreateTransactionException("no connection",
+                DatabaseException.sqlException(new SQLException("Unknown database", "42000", 1049)))));
     }
 
     @Test
