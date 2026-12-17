@@ -30,6 +30,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.util.Pair;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
@@ -139,10 +141,33 @@ public class StreamsSetup {
             // One transaction per record, with nothing caught inside it: a record that fails part-way leaves nothing
             // behind. A failure inside used to be logged and the rest committed, so a transfer row could be saved
             // half-updated, or a failed save turned the commit into an UnexpectedRollbackException.
-            transactionTemplate.executeWithoutResult(status -> importRecord(record, bpmn, flowType, sample));
+            inOneTransaction(() -> importRecord(record, bpmn, flowType, sample));
         } finally {
             ThreadLocalContextUtil.clear();
         }
+    }
+
+    /**
+     * Runs the work in one transaction and, when it fails, throws the work's own failure. When the database goes away
+     * part-way, the rollback fails too (its connection is closed). TransactionTemplate would then throw the rollback's
+     * failure in place of the record's: a bare SQLException with no SQLState, which ImportFailures can't tell is
+     * transient, so a MySQL restart dead-lettered the record instead of retrying it (PHEE-554, seen on Gazelle). Here
+     * the rollback's failure is attached to the record's, as suppressed.
+     */
+    private void inOneTransaction(Runnable work) {
+        PlatformTransactionManager transactions = transactionTemplate.getTransactionManager();
+        TransactionStatus status = transactions.getTransaction(transactionTemplate);
+        try {
+            work.run();
+        } catch (RuntimeException | Error failure) {
+            try {
+                transactions.rollback(status);
+            } catch (RuntimeException rollbackFailure) {
+                failure.addSuppressed(rollbackFailure);
+            }
+            throw failure;
+        }
+        transactions.commit(status);
     }
 
     private void importRecord(String record, String bpmn, String flowType, DocumentContext sample) {

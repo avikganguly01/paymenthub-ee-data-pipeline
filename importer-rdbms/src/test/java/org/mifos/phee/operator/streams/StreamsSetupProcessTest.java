@@ -3,15 +3,19 @@ package org.mifos.phee.operator.streams;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.jayway.jsonpath.DocumentContext;
 import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mifos.phee.operator.streams.failure.ImportFailures;
 import org.mifos.phee.operator.streams.failure.ImportProcessor;
 import org.mifos.phee.operator.config.TransferTransformerConfig;
 import org.mifos.phee.operator.entity.tenant.ThreadLocalContextUtil;
@@ -40,6 +44,7 @@ class StreamsSetupProcessTest {
     private StreamsSetup setup;
     private RuntimeException variableFailure;
     private boolean unknownTenant;
+    private RuntimeException rollbackFailure;
 
     @BeforeEach
     void setUp() throws ReflectiveOperationException {
@@ -91,6 +96,26 @@ class StreamsSetupProcessTest {
 
         assertEquals(List.of("rollback"), outcomes);
         assertNull(ThreadLocalContextUtil.getTenant());
+        assertNull(ThreadLocalContextUtil.getTenantName());
+    }
+
+    /**
+     * PHEE-554, seen on Gazelle: MySQL restarted while a record was importing. The record failed on the lost connection
+     * (transient), then the rollback failed too, on the closed connection, with no SQLState. The rollback's failure used
+     * to replace the record's, so the record was dead-lettered instead of retried.
+     */
+    @Test
+    void whenTheRollbackFailsTooTheRecordsOwnFailureIsThrownSoItIsRetried() {
+        variableFailure = new IllegalStateException("query failed", new SQLException("Server shutdown in progress", "08S01", 1053));
+        rollbackFailure = new IllegalStateException("rollback failed", new SQLException("Connection is closed"));
+
+        RuntimeException thrown = assertThrows(RuntimeException.class,
+                () -> setup.importRecord("1-14", VARIABLE_RECORD, new ImportProcessor.ImportDetails()));
+
+        assertSame(variableFailure, thrown);
+        assertSame(rollbackFailure, thrown.getSuppressed()[0]);
+        assertTrue(ImportFailures.isTransient(thrown));
+        assertEquals(List.of("rollback"), outcomes);
         assertNull(ThreadLocalContextUtil.getTenantName());
     }
 
@@ -178,6 +203,9 @@ class StreamsSetupProcessTest {
         @Override
         protected void doRollback(DefaultTransactionStatus status) {
             outcomes.add("rollback");
+            if (rollbackFailure != null) {
+                throw rollbackFailure;
+            }
         }
     }
 }
