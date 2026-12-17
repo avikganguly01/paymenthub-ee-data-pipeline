@@ -1068,6 +1068,9 @@ transfer:
           variableName: errorInformation
         - field: clientCorrelationId
           variableName: clientCorrelationId
+        # was only in a second copy of this flow (PHEE-561)
+        - field: payeeDfspId
+          variableName: partyLookupFspId
     - name: inbound_transfer_tupande
       direction: INCOMING
       type: TRANSFER
@@ -1238,88 +1241,6 @@ transfer:
           variableName: errorInformation
         - field: clientCorrelationId
           variableName: clientCorrelationId
-    - name: minimal_mock_fund_transfer
-      direction: OUTGOING
-      type: TRANSFER
-      transformers:
-        # the payer and payee FSPs, as PayerFundTransfer maps them: redbank pays through this flow and its
-        # transfers showed neither (PHEE-524)
-        - field: payeeDfspId
-          variableName: destinationFspId
-        - field: payerDfspId
-          variableName: tenantId
-        - field: amount
-          variableName: channelRequest
-          jsonPath: $.amount.amount
-        - field: currency
-          variableName: channelRequest
-          jsonPath: $.amount.currency
-        - field: payeePartyIdType
-          variableName: channelRequest
-          jsonPath: $.payee.partyIdInfo.partyIdType
-        - field: payeePartyId
-          variableName: channelRequest
-          jsonPath: $.payee.partyIdInfo.partyIdentifier
-        - field: payerPartyIdType
-          variableName: channelRequest
-          jsonPath: $.payer.partyIdInfo.partyIdType
-        - field: payerPartyId
-          variableName: channelRequest
-          jsonPath: $.payer.partyIdInfo.partyIdentifier
-        - field: transactionId
-          variableName: transactionId
-        - field: currency
-          variableName: currency
-        - field: batchId
-          variableName: batchId
-        - field: tenantId
-          variableName: tenantId
-        - field: errorInformation
-          variableName: errorInformation
-        - field: clientCorrelationId
-          variableName: clientCorrelationId
-    - name: minimal_mock_fund_transfer_account_lookup
-      direction: OUTGOING
-      type: TRANSFER
-      transformers:
-        # the payer and payee FSPs, as PayerFundTransfer maps them: redbank pays through this flow and its
-        # transfers showed neither (PHEE-524)
-        - field: payeeDfspId
-          variableName: destinationFspId
-        - field: payerDfspId
-          variableName: tenantId
-        - field: amount
-          variableName: channelRequest
-          jsonPath: $.amount.amount
-        - field: currency
-          variableName: channelRequest
-          jsonPath: $.amount.currency
-        - field: payeePartyIdType
-          variableName: channelRequest
-          jsonPath: $.payee.partyIdInfo.partyIdType
-        - field: payeePartyId
-          variableName: channelRequest
-          jsonPath: $.payee.partyIdInfo.partyIdentifier
-        - field: payerPartyIdType
-          variableName: channelRequest
-          jsonPath: $.payer.partyIdInfo.partyIdType
-        - field: payerPartyId
-          variableName: channelRequest
-          jsonPath: $.payer.partyIdInfo.partyIdentifier
-        - field: transactionId
-          variableName: transactionId
-        - field: currency
-          variableName: currency
-        - field: batchId
-          variableName: batchId
-        - field: tenantId
-          variableName: tenantId
-        - field: errorInformation
-          variableName: errorInformation
-        - field: clientCorrelationId
-          variableName: clientCorrelationId
-        - field: payeeDfspId
-          variableName: partyLookupFspId
     - name: payment_notification
       direction: OUTGOING
       type: TRANSFER
