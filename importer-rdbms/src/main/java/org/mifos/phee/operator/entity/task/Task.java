@@ -34,4 +34,8 @@ public class Task extends AbstractPersistableCustom<Long> {
     private String type;
     @Column(name = "ELEMENT_ID")
     private String elementId;
+    // the Zeebe record's position: with the workflow instance key, it identifies the record, so a re-import is
+    // recognised (PHEE-554, bff tenant migration V49)
+    @Column(name = "RECORD_POSITION")
+    private Long recordPosition;
 }

@@ -54,6 +54,7 @@ dependencies {
     // a code rewrite (different packages), out of scope for this surgical PR.
     implementation 'com.amazonaws:aws-java-sdk:1.11.486'
     testImplementation 'org.junit.jupiter:junit-jupiter'
+    testImplementation 'org.apache.kafka:kafka-streams-test-utils'
     // compileOnly: Lombok is an annotation processor, it must not end up in the jar.
     compileOnly 'org.projectlombok:lombok'
     // annotationProcessor is its own resolvable configuration: it does not extend

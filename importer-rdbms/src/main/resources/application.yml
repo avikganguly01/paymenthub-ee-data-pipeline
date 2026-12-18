@@ -16,6 +16,17 @@ importer:
   inflight-batch:
     expire-after-access: 24h
     maximum-size: 100000
+  # PHEE-554: what happens to a record that fails to import (see ImportFailureProperties and the README)
+  failure:
+    retry-topic: "zeebe-export.importer-rdbms.retry"
+    dead-letter-topic: "zeebe-export.importer-rdbms.dlq"
+    initial-backoff: 1s
+    max-backoff: 30s
+    # below the consumer's max.poll.interval.ms (5 minutes)
+    in-place-retry-limit: 4m
+    unready-after: 2m
+    topic-retention: 30d
+    topic-replicas: 1
 
 spring:
   profiles:

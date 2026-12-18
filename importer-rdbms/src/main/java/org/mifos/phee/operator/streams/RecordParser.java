@@ -439,6 +439,7 @@ public class RecordParser {
                         .withRecordType(valueType)
                         .withType(recordDocument.read("$.value.type", String.class))
                         .withElementId(recordDocument.read("$.value.elementId", String.class))
+                        .withRecordPosition(recordPosition(recordDocument))
         );
     }
 
