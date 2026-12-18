@@ -1,6 +1,8 @@
 package org.mifos.phee.operator;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -63,5 +65,16 @@ class HealthcheckTest {
     private int get(String path) throws Exception {
         HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + healthcheck.boundPort() + path)).build();
         return client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode();
+    }
+
+    @Test
+    void readinessFailsOnlyAfterRetryingLongerThanTheLimit() {
+        // PHEE-554: a database outage makes the importer not ready, while liveness stays up
+        java.time.Duration limit = java.time.Duration.ofMinutes(2);
+        assertTrue(Healthcheck.isReady(KafkaStreams.State.RUNNING, java.time.Duration.ZERO, limit));
+        assertTrue(Healthcheck.isReady(KafkaStreams.State.RUNNING, java.time.Duration.ofMinutes(2), limit));
+        assertFalse(Healthcheck.isReady(KafkaStreams.State.RUNNING, java.time.Duration.ofMinutes(3), limit));
+        assertFalse(Healthcheck.isReady(KafkaStreams.State.ERROR, java.time.Duration.ZERO, limit));
+        assertTrue(Healthcheck.isHealthy(KafkaStreams.State.RUNNING));
     }
 }

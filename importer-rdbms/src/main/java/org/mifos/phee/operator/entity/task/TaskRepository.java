@@ -8,4 +8,6 @@ public interface TaskRepository extends CrudRepository<Task, Long> {
 
     List<Task> findByWorkflowInstanceKey(Long workflowInstanceKey);
 
+    boolean existsByWorkflowInstanceKeyAndRecordPosition(Long workflowInstanceKey, Long recordPosition);
+
 }
