@@ -400,6 +400,8 @@ transfer:
       transformers:
         - field: transactionId
           variableName: transactionId
+        - field: externalId
+          variableName: externalId
         - field: clientCorrelationId
           variableName: clientCorrelationId
         - field: amount
