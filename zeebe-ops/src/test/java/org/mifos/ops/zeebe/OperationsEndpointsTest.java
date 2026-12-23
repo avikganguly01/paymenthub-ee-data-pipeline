@@ -296,6 +296,25 @@ class OperationsEndpointsTest {
         assertThat(log.getAll()).doesNotContain("0711222345");
     }
 
+    @Test
+    void aRefusedBodyIsLoggedWithWhereItFailed(CapturedOutput log) throws Exception {
+        assertFailure(send("POST", "/channel/job/resolve", JSON, "{\"incident\":{},\"variables\":\"0711222345\"}"));
+
+        assertThat(log.getAll()).doesNotContain("0711222345")
+                .containsPattern("JSONException[\\s\\S]*WorkflowController\\.resolveJob\\(WorkflowController\\.java:\\d+\\)");
+    }
+
+    @Test
+    void anUnreadableSearchResultIsLoggedWithWhereItFailed(CapturedOutput log) throws Exception {
+        searchAnswers("");
+
+        assertFailure(send("POST", "/channel/workflow/cancel", JSON, "{\"state\":\"Activity_1\",\"retries\":3}"));
+
+        assertThat(log.getAll())
+                .containsPattern("JSONException[\\s\\S]*WorkflowController\\.keys\\(WorkflowController\\.java:\\d+\\)");
+        verifyNoInteractions(zeebe);
+    }
+
     private static final String NESTED = "{\"b\":{\"c\":2},\"l\":[1,{\"d\":null}],\"n\":null,\"x\":12345678901234567.89,"
             + "\"amount\":100.00,\"inner\":{\"fee\":10.0}}";
 

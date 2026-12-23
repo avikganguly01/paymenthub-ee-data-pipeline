@@ -6,8 +6,6 @@ import static org.mifos.ops.zeebe.zeebe.ZeebeMessages.OPERATOR_MANUAL_RECOVERY;
 
 import io.camunda.zeebe.client.ZeebeClient;
 import io.camunda.zeebe.client.api.response.ProcessInstanceEvent;
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.io.InputStream;
 import java.time.Duration;
@@ -32,6 +30,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -220,10 +219,12 @@ public class WorkflowController {
         return new String(body.readAllBytes(), UTF_8);
     }
 
-    /** org.json and parseLong repeat the caller's values in their messages, so only the type is logged. */
+    /** org.json and parseLong repeat the caller's values in their messages, so the message is left out. */
     @ExceptionHandler({ JSONException.class, NumberFormatException.class })
-    void refuse(Exception e, HttpServletRequest request, HttpServletResponse response) throws IOException {
-        log.error("{} {} refused: {}", request.getMethod(), request.getRequestURI(), e.getClass().getSimpleName());
-        response.sendError(HttpStatus.INTERNAL_SERVER_ERROR.value());
+    @ResponseStatus(code = HttpStatus.INTERNAL_SERVER_ERROR, reason = "see the log")
+    void failed(Exception e) {
+        Exception where = new Exception(e.getClass().getSimpleName());
+        where.setStackTrace(e.getStackTrace());
+        log.error("Request failed", where);
     }
 }

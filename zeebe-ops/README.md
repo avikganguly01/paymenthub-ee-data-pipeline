@@ -44,8 +44,8 @@ Request bodies are read as JSON whatever their `Content-Type` is, so `curl -d` w
 
 Paths are exact. Apart from `/channel/process/{key}/task`, a path with a final slash or in other letter case is not found.
 
-Errors answer 500; the reason is in the log. For a body or key that cannot be read, the log names only the type of the
-error, because its text can repeat what was sent.
+Errors answer 500; the reason is in the log. For a body that cannot be read, the log has the type of the error and
+where it happened, but not its text, which can repeat what was sent.
 
 An unknown path answers 404, a wrong method 405 and a file over 20 MB 413.
 
