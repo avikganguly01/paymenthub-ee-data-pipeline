@@ -114,4 +114,10 @@ class RecordParserPayeeTransferTest {
         assertTrue(payee.stream().flatMap(flow -> flow.getTransformers().stream())
                 .noneMatch(t -> "channelRequest".equals(t.getVariableName())));
     }
+
+    @Test
+    void theMinimalMockTransactionRequestFlowStoresTheExternalId() {
+        assertTrue(parser.transferTransformerConfig.findFlow("minimal_mock_transfer_request").orElseThrow().getTransformers().stream()
+                .anyMatch(t -> "externalId".equals(t.getField()) && "externalId".equals(t.getVariableName())));
+    }
 }
