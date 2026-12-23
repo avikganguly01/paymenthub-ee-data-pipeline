@@ -21,6 +21,8 @@ public final class ImportFailures {
 
     // MySQL: lock wait timeout exceeded, deadlock found
     private static final Set<Integer> TRANSIENT_MYSQL_ERRORS = Set.of(1205, 1213);
+    // PostgreSQL: deadlock detected, lock not available
+    private static final Set<String> TRANSIENT_POSTGRES_STATES = Set.of("40P01", "55P03");
 
     private ImportFailures() {}
 
@@ -70,7 +72,8 @@ public final class ImportFailures {
 
     static boolean isTransientState(SQLException e) {
         String state = e.getSQLState();
-        return state != null && (state.startsWith("08") || "40001".equals(state)) || TRANSIENT_MYSQL_ERRORS.contains(e.getErrorCode());
+        return state != null && (state.startsWith("08") || "40001".equals(state) || TRANSIENT_POSTGRES_STATES.contains(state))
+                || TRANSIENT_MYSQL_ERRORS.contains(e.getErrorCode());
     }
 
     private static Throwable next(Throwable t) {
