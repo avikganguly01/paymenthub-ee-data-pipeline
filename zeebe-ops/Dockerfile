@@ -1,5 +1,5 @@
 FROM eclipse-temurin:21-jre
-# 8080 actuator/management, 5000 Camel REST API
+# 8080 actuator/management, 5000 operations REST API
 EXPOSE 8080 5000
 
 # Built with the repository root as the context, so the path is module-qualified:

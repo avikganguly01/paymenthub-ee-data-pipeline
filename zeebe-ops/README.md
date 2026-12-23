@@ -19,20 +19,35 @@ This microservice is responsible for fetching, modifying and starting Zeebe's op
 | `POST /channel/workflow/cancel` | Cancels up to 10 instances with at least `retries` retries. `state` must be sent but is not used. |
 | `POST /channel/workflow/cancelbyvalue` | Searches for a variable's `key` and `value` and cancels the process definition keys it finds, as if they were instance keys. |
 | `POST /channel/workflow/{key}/cancel` | Cancels one instance. |
-| `POST /channel/workflow/resolve` | Sets variables, then resolves an incident. |
-| `POST /channel/job/resolve` | Sets variables and job retries, then resolves an incident. |
+| `POST /channel/workflow/resolve` | Sets variables, then resolves an incident. Body below. |
+| `POST /channel/job/resolve` | Sets variables and job retries, then resolves an incident. Body below. |
 | `POST /channel/transaction/{transactionId}/resolve` | Publishes the `operator-manual-recovery` message with the body as its variables. |
 | `GET /channel/process` | Process definition keys by BPMN process ID. |
-| `GET /channel/process/{key}` | Current state and variables. Answers 404 if they cannot be read. |
+| `GET /channel/process/{key}` | Current state and variables. The one number is used as a process instance key for the variables and as a process definition key for the state. Answers 404 if they cannot be read. |
 | `GET /channel/process/{key}/task` | Tasks already executed, by process definition key. A final slash is allowed. |
 | `GET /channel/process/variable/{key}` | Variables of a process instance. |
 | `GET /es/health` | Whether Elasticsearch can be reached. Answers 200 either way. |
+
+The body of the two incident endpoints:
+
+```json
+{
+  "incident": { "elementInstanceKey": 1, "jobKey": 2, "newRetries": 3, "key": 4 },
+  "variables": { "name": "value" }
+}
+```
+
+`elementInstanceKey` is where the variables are set and `key` is the incident. Only `/channel/job/resolve` uses `jobKey`
+and `newRetries`.
 
 Request bodies are read as JSON whatever their `Content-Type` is, so `curl -d` works.
 
 Paths are exact. Apart from `/channel/process/{key}/task`, a path with a final slash or in other letter case is not found.
 
-Errors answer 500; the reason is in the log. An unknown path answers 404, a wrong method 405 and a file over 20 MB 413.
+Errors answer 500; the reason is in the log. For a body or key that cannot be read, the log names only the type of the
+error, because its text can repeat what was sent.
+
+An unknown path answers 404, a wrong method 405 and a file over 20 MB 413.
 
 ## Upgrading from the Apache Camel version
 

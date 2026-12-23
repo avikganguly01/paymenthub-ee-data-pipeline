@@ -59,6 +59,7 @@ import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -67,6 +68,8 @@ import org.mockito.Answers;
 import org.mockito.InOrder;
 import org.mockito.stubbing.Answer;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -80,6 +83,7 @@ import org.xmlunit.diff.Diff;
  * that the conversion to Spring can be shown to change nothing. It must not depend on Camel to compile.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.DEFINED_PORT)
+@ExtendWith(OutputCaptureExtension.class)
 class OperationsEndpointsTest {
 
     private static final int CAMEL_PORT = TestSocketUtils.findAvailableTcpPort();
@@ -238,7 +242,62 @@ class OperationsEndpointsTest {
         assertThat(variablesOf(command)).isEqualTo(json("{\"a\":1,\"b\":{\"c\":2}}"));
     }
 
-    private static final String NESTED = "{\"b\":{\"c\":2},\"l\":[1,{\"d\":null}],\"n\":null,\"x\":12345678901234567.89}";
+    @Test
+    void aStartedWorkflowKeepsItsDecimals() throws Exception {
+        CreateProcessInstanceCommandStep3 command = startCommand("payment-greenbank");
+
+        assertStatus(send("POST", "/channel/workflow/payment-greenbank", JSON, NESTED), 200);
+
+        assertThat(exactJson(textVariablesOf(command))).isEqualTo(exactJson(NESTED));
+        assertThat(textVariablesOf(command)).contains("\"amount\":100.00", "\"fee\":10.0");
+    }
+
+    /** A raw tab inside a string and a trailing comma: not standard JSON, but it has always been accepted. */
+    private static final String LOOSE = "{\"payeePhone\":\"0711222345\",\"note\":\"a\tb\",}";
+
+    @Test
+    void startAcceptsLooseJson() throws Exception {
+        CreateProcessInstanceCommandStep3 command = startCommand("payment-greenbank");
+
+        assertStatus(send("POST", "/channel/workflow/payment-greenbank", JSON, LOOSE), 200);
+
+        assertThat(variablesOf(command)).isEqualTo(json("{\"payeePhone\":\"0711222345\",\"note\":\"a\\tb\"}"));
+    }
+
+    @Test
+    void transactionResolveAcceptsLooseJson() throws Exception {
+        PublishMessageCommandStep3 command = publishCommand("tx-1");
+
+        assertStatus(send("POST", "/channel/transaction/tx-1/resolve", JSON, LOOSE), 204);
+
+        assertThat(variablesOf(command)).isEqualTo(json("{\"payeePhone\":\"0711222345\",\"note\":\"a\\tb\"}"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            POST | /channel/workflow/payment-greenbank | {"0711222345":1,"0711222345":2}
+            POST | /channel/workflow/payment-greenbank | ["0711222345"]
+            POST | /channel/transaction/tx-1/resolve   | {"0711222345":1,"0711222345":2}
+            PUT  | /channel/workflow                   | {"processId":"0711222345"}
+            PUT  | /channel/workflow                   | {"processId":["0711222345x"]}
+            POST | /channel/workflow/cancel            | {"state":"a","retries":"0711222345x"}
+            POST | /channel/workflow/cancelbyvalue     | {"key":{"phone":"0711222345"},"value":1}
+            POST | /channel/workflow/cancelbyvalue     | {"key":"a","value":{"phone":"0711222345"}}
+            POST | /channel/job/resolve                | {"incident":{},"variables":"0711222345"}
+            POST | /channel/job/resolve                | {"incident":"0711222345","variables":{}}
+            POST | /channel/job/resolve                | {"incident":{"elementInstanceKey":"0711222345x"},"variables":{}}
+            POST | /channel/workflow/resolve           | {"incident":{},"variables":"0711222345"}
+            POST | /channel/workflow/resolve           | {"incident":{"elementInstanceKey":"0711222345x"},"variables":{}}
+            """)
+    void aRefusedBodyIsNotWrittenToTheLog(String method, String path, String body, CapturedOutput log) throws Exception {
+        searchFindsTwoKeys();
+
+        assertFailure(send(method, path, JSON, body));
+        assertThat(log.getAll()).doesNotContain("0711222345");
+    }
+
+    private static final String NESTED = "{\"b\":{\"c\":2},\"l\":[1,{\"d\":null}],\"n\":null,\"x\":12345678901234567.89,"
+            + "\"amount\":100.00,\"inner\":{\"fee\":10.0}}";
 
     @Test
     void aResolvedTransactionKeepsItsVariables() throws Exception {
@@ -247,6 +306,7 @@ class OperationsEndpointsTest {
         assertStatus(send("POST", "/channel/transaction/tx-1/resolve", JSON, NESTED), 204);
 
         assertThat(exactJson(textVariablesOf(message))).isEqualTo(exactJson(NESTED));
+        assertThat(textVariablesOf(message)).contains("\"amount\":100.00", "\"fee\":10.0");
     }
 
     @ParameterizedTest
@@ -258,6 +318,7 @@ class OperationsEndpointsTest {
         assertStatus(send("POST", path, JSON, INCIDENT.replace("{\"state\":\"done\",\"count\":2}", NESTED)), 204);
 
         assertThat(exactJson(textVariablesOf(command))).isEqualTo(exactJson(NESTED));
+        assertThat(textVariablesOf(command)).contains("\"amount\":100.00", "\"fee\":10.0");
     }
 
     @Test
@@ -831,11 +892,12 @@ class OperationsEndpointsTest {
         return json(variables instanceof String text ? text : new ZeebeObjectMapper().toJson(variables));
     }
 
-    /** The variables as the text handed to the client, so that nothing is rounded while comparing. */
+    /** The variables as the text the client sends, so that nothing is rounded while comparing. */
     private static String textVariablesOf(Object command) {
-        return mockingDetails(command).getInvocations().stream()
+        Object variables = mockingDetails(command).getInvocations().stream()
                 .filter(call -> call.getMethod().getName().equals("variables"))
                 .findFirst().orElseThrow().getArgument(0);
+        return variables instanceof String text ? text : new ZeebeObjectMapper().toJson(variables);
     }
 
     private static JsonNode exactJson(String text) throws JsonProcessingException {

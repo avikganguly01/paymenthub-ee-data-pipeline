@@ -49,14 +49,7 @@ dependencies {
     // This is a deployable application (leaf node), so use enforcedPlatform().
     implementation enforcedPlatform("org.mifos:paymenthub-ee-bom:${bomVersion}")
 
-    // former ph-ee-connector-common, now the core module of paymenthub-ee-core
-    implementation("org.mifos:paymenthub-ee-core:${coreVersion}") {
-        exclude group: 'org.apache.camel'
-    }
-
     implementation 'io.camunda:zeebe-client-java'
-
-    implementation 'com.fasterxml.jackson.datatype:jackson-datatype-jsr310'
 
     implementation 'org.json:json'
     // The code uses the legacy ES7 RestHighLevelClient directly (own @Bean, no

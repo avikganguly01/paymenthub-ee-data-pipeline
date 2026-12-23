@@ -6,9 +6,12 @@ import static org.mifos.ops.zeebe.zeebe.ZeebeMessages.OPERATOR_MANUAL_RECOVERY;
 
 import io.camunda.zeebe.client.ZeebeClient;
 import io.camunda.zeebe.client.api.response.ProcessInstanceEvent;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.io.InputStream;
 import java.time.Duration;
+import java.util.Map;
 import org.elasticsearch.action.search.SearchRequest;
 import org.elasticsearch.action.search.SearchResponse;
 import org.elasticsearch.client.RequestOptions;
@@ -19,11 +22,13 @@ import org.elasticsearch.search.aggregations.AggregationBuilders;
 import org.elasticsearch.search.aggregations.bucket.terms.TermsAggregationBuilder;
 import org.elasticsearch.search.builder.SearchSourceBuilder;
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -50,8 +55,7 @@ public class WorkflowController {
     @PostMapping("/channel/workflow/{bpmnProcessId}")
     public ResponseEntity<String> start(@PathVariable String bpmnProcessId, InputStream body) throws IOException {
         log.info("Starting new workflow {}", bpmnProcessId);
-        String variables = text(body);
-        new JSONObject(variables); // refuses anything but an object, before Zeebe is called
+        Map<String, Object> variables = new JSONObject(text(body)).toMap();
 
         ProcessInstanceEvent job = zeebeClient.newCreateInstanceCommand()
                 .bpmnProcessId(bpmnProcessId)
@@ -120,14 +124,13 @@ public class WorkflowController {
     public ResponseEntity<Void> cancelOne(@PathVariable String workflowInstanceKey) {
         log.info("operator workflow cancel {}", workflowInstanceKey);
         zeebeClient.newCancelInstanceCommand(Long.parseLong(workflowInstanceKey)).send().join();
-        return noContent();
+        return ResponseEntity.noContent().build();
     }
 
     @PostMapping("/channel/transaction/{transactionId}/resolve")
     public ResponseEntity<Void> resolveTransaction(@PathVariable String transactionId, InputStream body) throws IOException {
         log.info("operator transaction resolve");
-        String variables = text(body);
-        new JSONObject(variables); // refuses anything but an object, before Zeebe is called
+        Map<String, Object> variables = new JSONObject(text(body)).toMap();
 
         zeebeClient.newPublishMessageCommand()
                 .messageName(OPERATOR_MANUAL_RECOVERY)
@@ -136,7 +139,7 @@ public class WorkflowController {
                 .variables(variables)
                 .send()
                 .join();
-        return noContent();
+        return ResponseEntity.noContent().build();
     }
 
     @PostMapping("/channel/job/resolve")
@@ -144,7 +147,7 @@ public class WorkflowController {
         log.info("operator job resolve");
         JSONObject request = new JSONObject(text(body));
         JSONObject incident = request.getJSONObject("incident");
-        String variables = request.getJSONObject("variables").toString();
+        Map<String, Object> variables = request.getJSONObject("variables").toMap();
 
         zeebeClient.newSetVariablesCommand(incident.getLong("elementInstanceKey"))
                 .variables(variables)
@@ -159,7 +162,7 @@ public class WorkflowController {
         zeebeClient.newResolveIncidentCommand(incident.getLong("key"))
                 .send()
                 .join();
-        return noContent();
+        return ResponseEntity.noContent().build();
     }
 
     @PostMapping("/channel/workflow/resolve")
@@ -167,7 +170,7 @@ public class WorkflowController {
         log.info("operator workflow resolve");
         JSONObject request = new JSONObject(text(body));
         JSONObject incident = request.getJSONObject("incident");
-        String variables = request.getJSONObject("variables").toString();
+        Map<String, Object> variables = request.getJSONObject("variables").toMap();
 
         zeebeClient.newSetVariablesCommand(incident.getLong("elementInstanceKey"))
                 .variables(variables)
@@ -177,7 +180,7 @@ public class WorkflowController {
         zeebeClient.newResolveIncidentCommand(incident.getLong("key"))
                 .send()
                 .join();
-        return noContent();
+        return ResponseEntity.noContent().build();
     }
 
     /** The keys in the buckets of the aggregation named "1". */
@@ -217,7 +220,10 @@ public class WorkflowController {
         return new String(body.readAllBytes(), UTF_8);
     }
 
-    private static ResponseEntity<Void> noContent() {
-        return ResponseEntity.status(HttpStatus.NO_CONTENT).build();
+    /** org.json and parseLong repeat the caller's values in their messages, so only the type is logged. */
+    @ExceptionHandler({ JSONException.class, NumberFormatException.class })
+    void refuse(Exception e, HttpServletRequest request, HttpServletResponse response) throws IOException {
+        log.error("{} {} refused: {}", request.getMethod(), request.getRequestURI(), e.getClass().getSimpleName());
+        response.sendError(HttpStatus.INTERNAL_SERVER_ERROR.value());
     }
 }
