@@ -71,6 +71,7 @@ dependencies {
     implementation 'org.eclipse.angus:angus-mail'
 
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
+    testImplementation "org.wiremock:wiremock-standalone:${wiremockVersion}"
 
     implementation 'org.springframework.boot:spring-boot-starter'
     implementation 'org.springframework.boot:spring-boot-starter-actuator'
