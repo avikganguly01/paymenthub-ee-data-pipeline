@@ -1,14 +1,7 @@
 server:
-  port: 8080
+  # the operations API; the actuator is on management.server.port
+  port: 5000
   address: 0.0.0.0
-  
-camel:
-  server-port: 5000
-  springboot:
-    main-run-controller: true
-  dataformat:
-    json-jackson:
-      auto-discover-object-mapper: true
 
 tenants: "greenbank,redbank,bluebank"
 
@@ -21,6 +14,16 @@ zeebe:
     contactpoint: "localhost:26500"
 
 spring:
+  servlet:
+    multipart:
+      # BPMN files can be larger than Spring's default of 1 MB
+      max-file-size: 20MB
+      max-request-size: 20MB
+  mvc:
+    formcontent:
+      filter:
+        # it would eat the body of a PUT that curl -d sends as form data
+        enabled: false
   data:
     elasticsearch:
       client:
@@ -43,6 +46,8 @@ elasticsearch:
   password: "spmepassword"
 
 management:
+  server:
+    port: 8080
   endpoints:
     web:
       exposure:
@@ -57,8 +62,8 @@ management:
         enabled: true
   health:
     # Spring Boot 3 auto-configures an Elasticsearch health indicator pointing at the default
-    # localhost:9200, which isn't the ES client this connector uses (it has its own /es/health
-    # Camel route). That default probe fails (Connection refused) and drags the aggregate
+    # localhost:9200, which isn't the ES client this connector uses (it has its own
+    # /es/health endpoint). That default probe fails (Connection refused) and drags the aggregate
     # /actuator/health to DOWN, so disable it. The k8s liveness/readiness groups are unaffected.
     elasticsearch:
       enabled: false

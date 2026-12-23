@@ -22,11 +22,13 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
@@ -132,13 +134,12 @@ class OperationsEndpointsTest {
     }
 
     @Test
-    void today_aPlainUploadGainsALineBreak() throws Exception {
+    void aPlainUploadKeepsItsBytes() throws Exception {
         Map<String, String> deployed = recordDeployments();
 
         upload("payment.bpmn", PLAIN);
 
-        // Camel reads the raw request and cuts off the last line, the boundary. The line break before it stays in the file.
-        assertThat(deployed.get("upload/payment.bpmn")).isEqualTo(PLAIN + "\r\n");
+        assertThat(deployed.get("upload/payment.bpmn")).isEqualTo(PLAIN);
     }
 
     @Test
@@ -181,6 +182,38 @@ class OperationsEndpointsTest {
         assertFailure(upload("refused.bpmn", PLAIN));
     }
 
+    @Test
+    void eachFileGetsItsOwnDeployCommand() throws Exception {
+        recordDeployments();
+
+        upload("bulk-processor-DFSPID.bpmn", workflow("anything-DFSPID"));
+
+        // a real builder keeps the resources added before, so one command cannot serve two files
+        verify(zeebe, times(3)).newDeployCommand();
+    }
+
+    @Test
+    void anUploadedNameCannotLeaveTheFolder() throws Exception {
+        recordDeployments();
+
+        assertStatus(upload("../../evil.bpmn", PLAIN), 200);
+
+        assertThat(deployments).containsExactly(List.of("upload/evil.bpmn"));
+        for (String file : List.of("evil.bpmn", "upload/evil.bpmn", "upload/../../evil.bpmn", "../../evil.bpmn")) {
+            assertThat(Path.of(file)).doesNotExist();
+        }
+    }
+
+    @Test
+    void aLargeWorkflowIsAccepted() throws Exception {
+        Map<String, String> deployed = recordDeployments();
+        String large = "x".repeat(3 * 1024 * 1024);
+
+        assertStatus(upload("large.bpmn", large), 200);
+
+        assertThat(deployed.get("upload/large.bpmn")).hasSize(large.length());
+    }
+
     // POST /channel/workflow/{bpmnProcessId}
 
     @Test
@@ -197,20 +230,34 @@ class OperationsEndpointsTest {
     }
 
     @Test
-    void today_startedWorkflowsLoseTheirVariables() throws Exception {
+    void aStartedWorkflowGetsItsVariables() throws Exception {
         CreateProcessInstanceCommandStep3 command = startCommand("payment-greenbank");
 
-        send("POST", "/channel/workflow/payment-greenbank", JSON, "{\"a\":1,\"b\":{\"c\":2}}");
+        assertStatus(send("POST", "/channel/workflow/payment-greenbank", JSON, "{\"a\":1,\"b\":{\"c\":2}}"), 200);
 
-        assertThat(variablesOf(command)).isEqualTo(json("{\"empty\":false,\"mapType\":\"java.util.HashMap\"}"));
+        assertThat(variablesOf(command)).isEqualTo(json("{\"a\":1,\"b\":{\"c\":2}}"));
+    }
 
-        // the same fault: in a resolve request, nested objects, arrays and nulls are lost in the same way
+    private static final String NESTED = "{\"b\":{\"c\":2},\"l\":[1,{\"d\":null}],\"n\":null,\"x\":12345678901234567.89}";
+
+    @Test
+    void aResolvedTransactionKeepsItsVariables() throws Exception {
         PublishMessageCommandStep3 message = publishCommand("tx-1");
 
-        send("POST", "/channel/transaction/tx-1/resolve", JSON, "{\"b\":{\"c\":2},\"l\":[1],\"n\":null}");
+        assertStatus(send("POST", "/channel/transaction/tx-1/resolve", JSON, NESTED), 204);
 
-        assertThat(variablesOf(message))
-                .isEqualTo(json("{\"b\":{\"empty\":false,\"mapType\":\"java.util.HashMap\"},\"l\":{\"empty\":false},\"n\":{}}"));
+        assertThat(exactJson(textVariablesOf(message))).isEqualTo(exactJson(NESTED));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "/channel/job/resolve", "/channel/workflow/resolve" })
+    void aResolvedIncidentKeepsItsVariables(String path) throws Exception {
+        SetVariablesCommandStep2 setVariables = mock(SetVariablesCommandStep2.class, RETURNS_DEEP_STUBS);
+        SetVariablesCommandStep1 command = setVariablesCommand(2251799813686414L, setVariables);
+
+        assertStatus(send("POST", path, JSON, INCIDENT.replace("{\"state\":\"done\",\"count\":2}", NESTED)), 204);
+
+        assertThat(exactJson(textVariablesOf(command))).isEqualTo(exactJson(NESTED));
     }
 
     @Test
@@ -467,6 +514,46 @@ class OperationsEndpointsTest {
     }
 
     @Test
+    void cancelByStateAcceptsJsonSentAsAForm() throws Exception {
+        searchFindsTwoKeys();
+
+        HttpResponse<String> answer = send("POST", "/channel/workflow/cancel", FORM, "{\"state\":\"Activity_1\",\"retries\":3}");
+
+        assertStatus(answer, 200);
+        assertThat(cancelledKeys()).containsExactly(2251799813686414L, 2251799813686415L);
+    }
+
+    @Test
+    void cancelByValueAcceptsJsonSentAsAForm() throws Exception {
+        searchFindsTwoKeys();
+
+        HttpResponse<String> answer = send("POST", "/channel/workflow/cancelbyvalue", FORM, "{\"key\":\"amount\",\"value\":100}");
+
+        assertStatus(answer, 200);
+        assertThat(cancelledKeys()).containsExactly(2251799813686414L, 2251799813686415L);
+    }
+
+    @Test
+    void transactionResolveAcceptsJsonSentAsAForm() throws Exception {
+        PublishMessageCommandStep3 command = publishCommand("tx-1");
+
+        assertStatus(send("POST", "/channel/transaction/tx-1/resolve", FORM, "{\"state\":\"a+b%20&c=d\"}"), 204);
+
+        assertThat(variablesOf(command)).isEqualTo(json("{\"state\":\"a+b%20&c=d\"}"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "/channel/job/resolve", "/channel/workflow/resolve" })
+    void incidentResolveAcceptsJsonSentAsAForm(String path) throws Exception {
+        SetVariablesCommandStep2 setVariables = mock(SetVariablesCommandStep2.class, RETURNS_DEEP_STUBS);
+        SetVariablesCommandStep1 command = setVariablesCommand(2251799813686414L, setVariables);
+
+        assertStatus(send("POST", path, FORM, INCIDENT), 204);
+
+        assertThat(variablesOf(command)).isEqualTo(json("{\"state\":\"done\",\"count\":2}"));
+    }
+
+    @Test
     void workflowResolveRefusesABodyWithoutIncident() throws Exception {
         assertFailure(send("POST", "/channel/workflow/resolve", JSON, "{\"variables\":{}}"));
         verifyNoInteractions(zeebe);
@@ -632,25 +719,37 @@ class OperationsEndpointsTest {
     // What Camel does that the conversion drops
 
     @Test
-    void today_failuresAnswerWithAStackTrace() throws Exception {
+    void aFailureAnswersWithoutAStackTrace() throws Exception {
         HttpResponse<String> answer = send("POST", "/channel/workflow/cancelbyvalue", JSON, "{\"value\":\"x\"}");
 
-        // the route builder overrides configure() without calling core's error handler
         assertStatus(answer, 500);
-        assertThat(contentType(answer)).isEqualTo("text/plain");
-        assertThat(answer.body()).contains("org.json.JSONException: JSONObject[\"key\"] not found.", "\tat ");
+        assertThat(answer.body()).doesNotContain("JSONException", "\tat ");
     }
 
     @Test
-    void today_answersRepeatTheRequestsContentType() throws Exception {
+    void answersNameTheirOwnContentType() throws Exception {
         recordDeployments();
+        String text = "text/plain";
         elasticsearchAnswers(200, "{}");
 
-        assertThat(contentType(upload("payment.bpmn", PLAIN))).isEqualTo(MULTIPART);
+        assertThat(contentType(send("GET", "/es/health", null, null))).isEqualTo(JSON);
+        assertThat(contentType(upload("payment.bpmn", PLAIN))).isEqualTo(text);
         HttpResponse<String> noContent = send("POST", "/channel/workflow/2251799813686414/cancel", JSON, "");
         assertStatus(noContent, 204);
-        assertThat(contentType(noContent)).isEqualTo(JSON);
-        assertThat(contentType(send("GET", "/es/health", null, null))).isNull();
+        assertThat(contentType(noContent)).isNull();
+
+        searchAnswers("\"sterms#processId\":" + buckets("") + "," + variableBuckets() + ",\"sterms#worker\":" + buckets(""));
+        for (String path : List.of("/channel/process", "/channel/process/variable/1", "/channel/process/1/task")) {
+            HttpResponse<String> answer = send("GET", path, null, null);
+            assertStatus(answer, 200);
+            assertThat(contentType(answer)).as(path).isEqualTo(JSON);
+        }
+        HttpResponse<String> notFound = send("GET", "/channel/process/1", null, null);
+        assertStatus(notFound, 404);
+        assertThat(contentType(notFound)).isEqualTo(text);
+
+        searchAnswers(variableBuckets() + ",\"sterms#worker\":" + buckets("{\"key\":\"payer\",\"doc_count\":1}"));
+        assertThat(contentType(send("GET", "/channel/process/1", null, null))).isEqualTo(JSON);
     }
 
     // Zeebe
@@ -730,6 +829,17 @@ class OperationsEndpointsTest {
                 .filter(call -> call.getMethod().getName().equals("variables"))
                 .findFirst().orElseThrow().getArgument(0);
         return json(variables instanceof String text ? text : new ZeebeObjectMapper().toJson(variables));
+    }
+
+    /** The variables as the text handed to the client, so that nothing is rounded while comparing. */
+    private static String textVariablesOf(Object command) {
+        return mockingDetails(command).getInvocations().stream()
+                .filter(call -> call.getMethod().getName().equals("variables"))
+                .findFirst().orElseThrow().getArgument(0);
+    }
+
+    private static JsonNode exactJson(String text) throws JsonProcessingException {
+        return new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS).readTree(text);
     }
 
     private void failToCancel(long key) {
