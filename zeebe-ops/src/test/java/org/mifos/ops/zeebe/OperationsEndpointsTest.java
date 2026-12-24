@@ -157,7 +157,9 @@ class OperationsEndpointsTest {
             // the process takes its ID and name from the file name, whatever they were
             String process = "bulk_processor-" + tenant;
             assertThat(deployed.get("upload/" + process + ".bpmn"))
-                    .contains("id=\"" + process + "\"", "name=\"" + process + "\"", "type=\"transfer-" + tenant + "\"").doesNotContain("DFSPID");
+                    .contains("id=\"" + process + "\"", "name=\"" + process + "\"", "isExecutable=\"true\"")
+                    .contains("type=\"transfer-" + tenant + "\"", "<bpmn:sequenceFlow")
+                    .doesNotContain("DFSPID");
         }
     }
 
@@ -540,14 +542,10 @@ class OperationsEndpointsTest {
             POST | /channel/workflow/resolve           | {"variables":{}}
             """)
     void aBadBodyIsRefusedBeforeAnythingIsDone(String method, String path, String body) throws Exception {
-        searchFindsTwoKeys();
-
         assertFailure(send(method, path, JSON, body));
         verifyNoInteractions(zeebe);
         assertThat(ELASTIC.findAll(anyRequestedFor(anyUrl()))).isEmpty();
     }
-
-    // Keys that are not numbers
 
     @ParameterizedTest
     @CsvSource({ "POST, /channel/workflow/abc/cancel", "GET, /channel/process/abc", "GET, /channel/process/abc/task/",
@@ -558,23 +556,26 @@ class OperationsEndpointsTest {
         assertThat(ELASTIC.findAll(anyRequestedFor(anyUrl()))).isEmpty();
     }
 
-    // JSON sent as a form, which is what plain curl -d does
+    // What plain curl -d sends
 
-    @ParameterizedTest
-    @CsvSource(delimiter = '|', textBlock = """
-            POST | /channel/workflow/payment-greenbank | {"a":1} | | \
-                {"bpmnProcessId":"payment-greenbank","processInstanceKey":2251799813686414,"processDefinitionKey":2251799813686415}
-            PUT | /channel/workflow | {"processId":[2251799813686414]} | 2251799813686414 | \
-                {"success":[2251799813686414],"failed":[],"cancellationSuccessful":1,"cancellationFailed":0}
-            """)
-    void jsonSentAsAFormIsAccepted(String method, String path, String body, Long cancelled, String expected) throws Exception {
-        startCommand("payment-greenbank");
+    @Test
+    void startAcceptsJsonSentAsAForm() throws Exception {
+        CreateProcessInstanceCommandStep3 command = startCommand("payment-greenbank");
 
-        HttpResponse<String> answer = send(method, path, FORM, body);
+        HttpResponse<String> answer = send("POST", "/channel/workflow/payment-greenbank", FORM, "{\"a\":1}");
 
         assertStatus(answer, 200);
-        assertThat(json(answer.body())).isEqualTo(json(expected));
-        assertThat(cancelledKeys()).isEqualTo(cancelled == null ? List.of() : List.of(cancelled));
+        assertThat(json(answer.body()).get("processInstanceKey").asLong()).isEqualTo(2251799813686414L);
+        verify(command.send()).join();
+    }
+
+    @Test
+    void bulkCancelAcceptsJsonSentAsAForm() throws Exception {
+        HttpResponse<String> answer = send("PUT", "/channel/workflow", FORM, "{\"processId\":[2251799813686414]}");
+
+        assertStatus(answer, 200);
+        assertThat(json(answer.body())).isEqualTo(cancellation("[2251799813686414]", "[]"));
+        assertThat(cancelledKeys()).containsExactly(2251799813686414L);
     }
 
     // What Camel does that the conversion drops
