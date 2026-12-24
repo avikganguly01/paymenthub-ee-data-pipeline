@@ -12,7 +12,7 @@ class NoCamelTest {
     void nothingUsesCamel() {
         noClasses().should().dependOnClassesThat().resideInAPackage("org.apache.camel..")
                 .check(new ClassFileImporter()
-                        // a jar, such as core's, may hold classes of this package that use Camel
+                        // only our own classes: a jar may have some in this package that use Camel
                         .withImportOption(new ImportOption.DoNotIncludeJars()).importPackages("org.mifos.ops"));
     }
 }

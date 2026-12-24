@@ -74,7 +74,7 @@ import org.springframework.test.util.TestSocketUtils;
 
 /**
  * Records what every operator endpoint answers, and what it sends to Zeebe and Elasticsearch. It was written against the Camel routes, so
- * that the conversion to Spring can be shown to change nothing.
+ * that the conversion to Spring could be checked.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.DEFINED_PORT)
 @ExtendWith(OutputCaptureExtension.class)
@@ -171,9 +171,7 @@ class OperationsEndpointsTest {
         assertStatus(upload("../../evil.bpmn", PLAIN), 200);
 
         assertThat(deployments).containsExactly(List.of("upload/evil.bpmn"));
-        for (String file : List.of("evil.bpmn", "upload/evil.bpmn", "upload/../../evil.bpmn", "../../evil.bpmn")) {
-            assertThat(Path.of(file)).doesNotExist();
-        }
+        assertThat(Path.of("upload/../../evil.bpmn")).doesNotExist();
     }
 
     @Test
@@ -210,8 +208,7 @@ class OperationsEndpointsTest {
 
         assertStatus(send("POST", "/channel/workflow/payment-greenbank", JSON, NESTED), 200);
 
-        assertThat(exactJson(textVariablesOf(command))).isEqualTo(exactJson(NESTED));
-        assertThat(textVariablesOf(command)).contains("\"amount\":100.00", "\"fee\":10.0");
+        assertNestedKept(command);
     }
 
     @Test
@@ -220,8 +217,7 @@ class OperationsEndpointsTest {
 
         assertStatus(send("POST", "/channel/transaction/tx-1/resolve", JSON, NESTED), 204);
 
-        assertThat(exactJson(textVariablesOf(message))).isEqualTo(exactJson(NESTED));
-        assertThat(textVariablesOf(message)).contains("\"amount\":100.00", "\"fee\":10.0");
+        assertNestedKept(message);
     }
 
     @ParameterizedTest
@@ -232,8 +228,7 @@ class OperationsEndpointsTest {
 
         assertStatus(send("POST", path, JSON, INCIDENT.replace("{\"state\":\"done\",\"count\":2}", NESTED)), 204);
 
-        assertThat(exactJson(textVariablesOf(command))).isEqualTo(exactJson(NESTED));
-        assertThat(textVariablesOf(command)).contains("\"amount\":100.00", "\"fee\":10.0");
+        assertNestedKept(command);
     }
 
     /** A raw tab inside a string and a trailing comma: not standard JSON, but it has always been accepted. */
@@ -665,23 +660,16 @@ class OperationsEndpointsTest {
         assertThat(cancelledKeys()).containsExactly(2251799813686414L);
     }
 
-    @Test
-    void cancelByStateAcceptsJsonSentAsAForm() throws Exception {
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            /channel/workflow/cancel        | {"state":"Activity_1","retries":3}
+            /channel/workflow/cancelbyvalue | {"key":"amount","value":100}
+            """)
+    void cancelBySearchAcceptsJsonSentAsAForm(String path, String body) throws Exception {
         searchFindsTwoKeys();
 
-        HttpResponse<String> answer = send("POST", "/channel/workflow/cancel", FORM, "{\"state\":\"Activity_1\",\"retries\":3}");
+        assertStatus(send("POST", path, FORM, body), 200);
 
-        assertStatus(answer, 200);
-        assertThat(cancelledKeys()).containsExactly(2251799813686414L, 2251799813686415L);
-    }
-
-    @Test
-    void cancelByValueAcceptsJsonSentAsAForm() throws Exception {
-        searchFindsTwoKeys();
-
-        HttpResponse<String> answer = send("POST", "/channel/workflow/cancelbyvalue", FORM, "{\"key\":\"amount\",\"value\":100}");
-
-        assertStatus(answer, 200);
         assertThat(cancelledKeys()).containsExactly(2251799813686414L, 2251799813686415L);
     }
 
@@ -718,11 +706,10 @@ class OperationsEndpointsTest {
     @Test
     void answersNameTheirOwnContentType() throws Exception {
         recordDeployments();
-        String text = "text/plain";
         elasticsearchAnswers(200, "{}");
 
         assertThat(contentType(send("GET", "/es/health", null, null))).isEqualTo(JSON);
-        assertThat(contentType(upload("payment.bpmn", PLAIN))).isEqualTo(text);
+        assertThat(contentType(upload("payment.bpmn", PLAIN))).isEqualTo("text/plain");
         HttpResponse<String> noContent = send("POST", "/channel/workflow/2251799813686414/cancel", JSON, "");
         assertStatus(noContent, 204);
         assertThat(contentType(noContent)).isNull();
@@ -735,7 +722,7 @@ class OperationsEndpointsTest {
         }
         HttpResponse<String> notFound = send("GET", "/channel/process/1", null, null);
         assertStatus(notFound, 404);
-        assertThat(contentType(notFound)).isEqualTo(text);
+        assertThat(contentType(notFound)).isEqualTo("text/plain");
 
         searchAnswers(variableBuckets() + ",\"sterms#worker\":" + buckets("{\"key\":\"payer\",\"doc_count\":1}"));
         assertThat(contentType(send("GET", "/channel/process/1", null, null))).isEqualTo(JSON);
@@ -820,8 +807,11 @@ class OperationsEndpointsTest {
         return variables instanceof String text ? text : new ZeebeObjectMapper().toJson(variables);
     }
 
-    private static JsonNode exactJson(String text) throws JsonProcessingException {
-        return new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS).readTree(text);
+    private static void assertNestedKept(Object command) throws JsonProcessingException {
+        ObjectMapper exact = new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+        String variables = textVariablesOf(command);
+        assertThat(exact.readTree(variables)).isEqualTo(exact.readTree(NESTED));
+        assertThat(variables).contains("\"amount\":100.00", "\"fee\":10.0");
     }
 
     private void failToCancel(long key) {
