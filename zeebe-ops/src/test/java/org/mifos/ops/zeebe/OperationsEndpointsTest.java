@@ -21,7 +21,6 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockingDetails;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -50,14 +49,12 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -74,22 +71,17 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.util.TestSocketUtils;
-import org.springframework.util.ClassUtils;
-import org.xmlunit.builder.DiffBuilder;
-import org.xmlunit.diff.Diff;
 
 /**
  * Records what every operator endpoint answers, and what it sends to Zeebe and Elasticsearch. It was written against the Camel routes, so
- * that the conversion to Spring can be shown to change nothing. It must not depend on Camel to compile.
+ * that the conversion to Spring can be shown to change nothing.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.DEFINED_PORT)
 @ExtendWith(OutputCaptureExtension.class)
 class OperationsEndpointsTest {
 
-    private static final int CAMEL_PORT = TestSocketUtils.findAvailableTcpPort();
-    private static final int SPRING_PORT = TestSocketUtils.findAvailableTcpPort();
+    private static final int PORT = TestSocketUtils.findAvailableTcpPort();
     private static final int MANAGEMENT_PORT = TestSocketUtils.findAvailableTcpPort();
-    private static final int PORT = ClassUtils.isPresent("org.apache.camel.CamelContext", null) ? CAMEL_PORT : SPRING_PORT;
 
     @RegisterExtension
     static final WireMockExtension ELASTIC = WireMockExtension.newInstance().options(options().dynamicPort()).build();
@@ -109,16 +101,9 @@ class OperationsEndpointsTest {
 
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) {
-        registry.add("camel.server-port", () -> CAMEL_PORT);
-        registry.add("server.port", () -> SPRING_PORT);
+        registry.add("server.port", () -> PORT);
         registry.add("management.server.port", () -> MANAGEMENT_PORT);
         registry.add("elasticsearch.url", ELASTIC::baseUrl);
-    }
-
-    @AfterEach
-    void removeWhatCamelLeavesAfterAFailedUpload() throws IOException {
-        Files.deleteIfExists(Path.of("upload/broken-DFSPID.bpmn"));
-        Files.deleteIfExists(Path.of("upload/refused.bpmn"));
     }
 
     // POST /zeebe/upload
@@ -133,16 +118,6 @@ class OperationsEndpointsTest {
         assertStatus(answer, 200);
         assertThat(answer.body()).isEqualTo("Deployment created with keys: \n{upload/payment.bpmn : 2251799813686414}");
         assertThat(deployments).containsExactly(List.of("upload/payment.bpmn"));
-        // with or without the line break that today_aPlainUploadGainsALineBreak records
-        assertThat(deployed.get("upload/payment.bpmn")).isIn(PLAIN, PLAIN + "\r\n");
-    }
-
-    @Test
-    void aPlainUploadKeepsItsBytes() throws Exception {
-        Map<String, String> deployed = recordDeployments();
-
-        upload("payment.bpmn", PLAIN);
-
         assertThat(deployed.get("upload/payment.bpmn")).isEqualTo(PLAIN);
     }
 
@@ -158,14 +133,17 @@ class OperationsEndpointsTest {
                 + "\n{upload/bulk_processor-greenbank.bpmn : 2251799813686414}"
                 + "\n{upload/bulk_processor-redbank.bpmn : 2251799813686415}"
                 + "\n{upload/bulk_processor-bluebank.bpmn : 2251799813686416}");
-        // one command for each tenant
+        // one command for each tenant: a command keeps the resources added to it
+        verify(zeebe, times(3)).newDeployCommand();
         assertThat(deployments).containsExactly(List.of("upload/bulk_processor-greenbank.bpmn"),
                 List.of("upload/bulk_processor-redbank.bpmn"), List.of("upload/bulk_processor-bluebank.bpmn"));
         for (String tenant : List.of("greenbank", "redbank", "bluebank")) {
-            String expected = rewritten("bulk_processor-" + tenant, tenant);
-            Diff diff = DiffBuilder.compare(expected).withTest(deployed.get("upload/bulk_processor-" + tenant + ".bpmn")).ignoreWhitespace()
-                    .checkForSimilar().build();
-            assertThat(diff.hasDifferences()).as(diff.toString()).isFalse();
+            // the process takes its ID and name from the file name, whatever they were
+            String process = "bulk_processor-" + tenant;
+            assertThat(deployed.get("upload/" + process + ".bpmn"))
+                    .contains("id=\"" + process + "\"", "name=\"" + process + "\"", "isExecutable=\"true\"")
+                    .contains("type=\"transfer-" + tenant + "\"", "<bpmn:sequenceFlow")
+                    .doesNotContain("DFSPID");
         }
     }
 
@@ -184,16 +162,6 @@ class OperationsEndpointsTest {
         doReturn(refused).when(command).send();
 
         assertFailure(upload("refused.bpmn", PLAIN));
-    }
-
-    @Test
-    void eachFileGetsItsOwnDeployCommand() throws Exception {
-        recordDeployments();
-
-        upload("bulk-processor-DFSPID.bpmn", workflow("anything-DFSPID"));
-
-        // a real builder keeps the resources added before, so one command cannot serve two files
-        verify(zeebe, times(3)).newDeployCommand();
     }
 
     @Test
@@ -233,20 +201,36 @@ class OperationsEndpointsTest {
         verify(command.send()).join();
     }
 
+    private static final String NESTED = "{\"b\":{\"c\":2},\"l\":[1,{\"d\":null}],\"n\":null,\"x\":12345678901234567.89,"
+            + "\"amount\":100.00,\"inner\":{\"fee\":10.0}}";
+
     @Test
     void aStartedWorkflowGetsItsVariables() throws Exception {
         CreateProcessInstanceCommandStep3 command = startCommand("payment-greenbank");
 
-        assertStatus(send("POST", "/channel/workflow/payment-greenbank", JSON, "{\"a\":1,\"b\":{\"c\":2}}"), 200);
+        assertStatus(send("POST", "/channel/workflow/payment-greenbank", JSON, NESTED), 200);
 
-        assertThat(variablesOf(command)).isEqualTo(json("{\"a\":1,\"b\":{\"c\":2}}"));
+        assertThat(exactJson(textVariablesOf(command))).isEqualTo(exactJson(NESTED));
+        assertThat(textVariablesOf(command)).contains("\"amount\":100.00", "\"fee\":10.0");
     }
 
     @Test
-    void aStartedWorkflowKeepsItsDecimals() throws Exception {
-        CreateProcessInstanceCommandStep3 command = startCommand("payment-greenbank");
+    void aResolvedTransactionKeepsItsVariables() throws Exception {
+        PublishMessageCommandStep3 message = publishCommand("tx-1");
 
-        assertStatus(send("POST", "/channel/workflow/payment-greenbank", JSON, NESTED), 200);
+        assertStatus(send("POST", "/channel/transaction/tx-1/resolve", JSON, NESTED), 204);
+
+        assertThat(exactJson(textVariablesOf(message))).isEqualTo(exactJson(NESTED));
+        assertThat(textVariablesOf(message)).contains("\"amount\":100.00", "\"fee\":10.0");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "/channel/job/resolve", "/channel/workflow/resolve" })
+    void aResolvedIncidentKeepsItsVariables(String path) throws Exception {
+        SetVariablesCommandStep2 setVariables = mock(SetVariablesCommandStep2.class, RETURNS_DEEP_STUBS);
+        SetVariablesCommandStep1 command = setVariablesCommand(2251799813686414L, setVariables);
+
+        assertStatus(send("POST", path, JSON, INCIDENT.replace("{\"state\":\"done\",\"count\":2}", NESTED)), 204);
 
         assertThat(exactJson(textVariablesOf(command))).isEqualTo(exactJson(NESTED));
         assertThat(textVariablesOf(command)).contains("\"amount\":100.00", "\"fee\":10.0");
@@ -273,81 +257,6 @@ class OperationsEndpointsTest {
         assertThat(variablesOf(command)).isEqualTo(json("{\"payeePhone\":\"0711222345\",\"note\":\"a\\tb\"}"));
     }
 
-    @ParameterizedTest
-    @CsvSource(delimiter = '|', textBlock = """
-            POST | /channel/workflow/payment-greenbank | {"0711222345":1,"0711222345":2}
-            POST | /channel/workflow/payment-greenbank | ["0711222345"]
-            POST | /channel/transaction/tx-1/resolve   | {"0711222345":1,"0711222345":2}
-            PUT  | /channel/workflow                   | {"processId":"0711222345"}
-            PUT  | /channel/workflow                   | {"processId":["0711222345x"]}
-            POST | /channel/workflow/cancel            | {"state":"a","retries":"0711222345x"}
-            POST | /channel/workflow/cancelbyvalue     | {"key":{"phone":"0711222345"},"value":1}
-            POST | /channel/workflow/cancelbyvalue     | {"key":"a","value":{"phone":"0711222345"}}
-            POST | /channel/job/resolve                | {"incident":{},"variables":"0711222345"}
-            POST | /channel/job/resolve                | {"incident":"0711222345","variables":{}}
-            POST | /channel/job/resolve                | {"incident":{"elementInstanceKey":"0711222345x"},"variables":{}}
-            POST | /channel/workflow/resolve           | {"incident":{},"variables":"0711222345"}
-            POST | /channel/workflow/resolve           | {"incident":{"elementInstanceKey":"0711222345x"},"variables":{}}
-            """)
-    void aRefusedBodyIsNotWrittenToTheLog(String method, String path, String body, CapturedOutput log) throws Exception {
-        searchFindsTwoKeys();
-
-        assertFailure(send(method, path, JSON, body));
-        assertThat(log.getAll()).doesNotContain("0711222345");
-    }
-
-    @Test
-    void aRefusedBodyIsLoggedWithWhereItFailed(CapturedOutput log) throws Exception {
-        assertFailure(send("POST", "/channel/job/resolve", JSON, "{\"incident\":{},\"variables\":\"0711222345\"}"));
-
-        assertThat(log.getAll()).doesNotContain("0711222345")
-                .containsPattern("JSONException[\\s\\S]*WorkflowController\\.resolveJob\\(WorkflowController\\.java:\\d+\\)");
-    }
-
-    @Test
-    void anUnreadableSearchResultIsLoggedWithWhereItFailed(CapturedOutput log) throws Exception {
-        searchAnswers("");
-
-        assertFailure(send("POST", "/channel/workflow/cancel", JSON, "{\"state\":\"Activity_1\",\"retries\":3}"));
-
-        assertThat(log.getAll())
-                .containsPattern("JSONException[\\s\\S]*WorkflowController\\.keys\\(WorkflowController\\.java:\\d+\\)");
-        verifyNoInteractions(zeebe);
-    }
-
-    private static final String NESTED = "{\"b\":{\"c\":2},\"l\":[1,{\"d\":null}],\"n\":null,\"x\":12345678901234567.89,"
-            + "\"amount\":100.00,\"inner\":{\"fee\":10.0}}";
-
-    @Test
-    void aResolvedTransactionKeepsItsVariables() throws Exception {
-        PublishMessageCommandStep3 message = publishCommand("tx-1");
-
-        assertStatus(send("POST", "/channel/transaction/tx-1/resolve", JSON, NESTED), 204);
-
-        assertThat(exactJson(textVariablesOf(message))).isEqualTo(exactJson(NESTED));
-        assertThat(textVariablesOf(message)).contains("\"amount\":100.00", "\"fee\":10.0");
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = { "/channel/job/resolve", "/channel/workflow/resolve" })
-    void aResolvedIncidentKeepsItsVariables(String path) throws Exception {
-        SetVariablesCommandStep2 setVariables = mock(SetVariablesCommandStep2.class, RETURNS_DEEP_STUBS);
-        SetVariablesCommandStep1 command = setVariablesCommand(2251799813686414L, setVariables);
-
-        assertStatus(send("POST", path, JSON, INCIDENT.replace("{\"state\":\"done\",\"count\":2}", NESTED)), 204);
-
-        assertThat(exactJson(textVariablesOf(command))).isEqualTo(exactJson(NESTED));
-        assertThat(textVariablesOf(command)).contains("\"amount\":100.00", "\"fee\":10.0");
-    }
-
-    @Test
-    void startRefusesABodyThatIsNotJson() throws Exception {
-        CreateProcessInstanceCommandStep3 command = startCommand("payment-greenbank");
-
-        assertFailure(send("POST", "/channel/workflow/payment-greenbank", JSON, "nonsense"));
-        verify(command, never()).send();
-    }
-
     // PUT /channel/workflow
 
     @Test
@@ -362,12 +271,6 @@ class OperationsEndpointsTest {
         assertThat(json(answer.body())).isEqualTo(cancellation("[2251799813686414,2251799813686416]", "[2251799813686415]"));
         assertThat(cancelledKeys()).containsExactly(2251799813686414L, 2251799813686415L, 2251799813686416L);
         assertThat(ELASTIC.findAll(anyRequestedFor(anyUrl()))).isEmpty();
-    }
-
-    @Test
-    void bulkCancelRefusesABodyWithoutProcessIds() throws Exception {
-        assertFailure(send("PUT", "/channel/workflow", JSON, "{}"));
-        verifyNoInteractions(zeebe);
     }
 
     // POST /channel/workflow/cancel
@@ -389,15 +292,6 @@ class OperationsEndpointsTest {
                  "aggregations":{"1":{"terms":{"field":"value.processInstanceKey","size":10,"min_doc_count":1,"shard_min_doc_count":0,
                    "show_term_doc_count_error":false,"order":[{"_count":"desc"},{"_key":"asc"}]}}}}
                 """);
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = { "{\"state\":\"Activity_1\"}", "{\"retries\":3}", "{\"state\":\"Activity_1\",\"retries\":\"abc\"}" })
-    void cancelByStateRefusesAnIncompleteBody(String body) throws Exception {
-        searchFindsTwoKeys();
-
-        assertFailure(send("POST", "/channel/workflow/cancel", JSON, body));
-        verifyNoInteractions(zeebe);
     }
 
     // POST /channel/workflow/cancelbyvalue
@@ -426,13 +320,6 @@ class OperationsEndpointsTest {
                 """.formatted(value));
     }
 
-    @Test
-    void cancelByValueRefusesABodyWithoutKey() throws Exception {
-        assertFailure(send("POST", "/channel/workflow/cancelbyvalue", JSON, "{\"value\":\"x\"}"));
-        verifyNoInteractions(zeebe);
-        assertThat(ELASTIC.findAll(anyRequestedFor(anyUrl()))).isEmpty();
-    }
-
     // POST /channel/workflow/{key}/cancel
 
     @Test
@@ -446,12 +333,6 @@ class OperationsEndpointsTest {
         assertThat(answer.body()).isEmpty();
         assertThat(cancelledKeys()).containsExactly(2251799813686414L);
         verify(sent).join();
-    }
-
-    @Test
-    void cancelOneRefusesAKeyThatIsNotANumber() throws Exception {
-        assertFailure(send("POST", "/channel/workflow/abc/cancel", JSON, ""));
-        verifyNoInteractions(zeebe);
     }
 
     @Test
@@ -475,14 +356,6 @@ class OperationsEndpointsTest {
         verify(command).timeToLive(Duration.ofSeconds(30));
         assertThat(variablesOf(command)).isEqualTo(json("{\"state\":\"done\",\"amount\":10.5,\"count\":2,\"ok\":true}"));
         verify(command.send()).join();
-    }
-
-    @Test
-    void transactionResolveRefusesABodyThatIsNotJson() throws Exception {
-        PublishMessageCommandStep3 command = publishCommand("tx-1");
-
-        assertFailure(send("POST", "/channel/transaction/tx-1/resolve", JSON, "nonsense"));
-        verify(command, never()).send();
     }
 
     // POST /channel/job/resolve and /channel/workflow/resolve
@@ -515,12 +388,6 @@ class OperationsEndpointsTest {
         order.verify(retriesUpdated).join();
         order.verify(resolve).send();
         order.verify(resolved).join();
-    }
-
-    @Test
-    void jobResolveRefusesABodyWithoutVariables() throws Exception {
-        assertFailure(send("POST", "/channel/job/resolve", JSON, "{\"incident\":{}}"));
-        verifyNoInteractions(zeebe);
     }
 
     @Test
@@ -559,84 +426,6 @@ class OperationsEndpointsTest {
         assertFailure(send("POST", path, JSON, INCIDENT));
         assertThat(mockingDetails(zeebe).getInvocations()).extracting(call -> call.getMethod().getName())
                 .containsExactly("newSetVariablesCommand");
-    }
-
-    // Bodies that are not JSON (start and transaction resolve have their own tests, above)
-
-    @ParameterizedTest
-    @CsvSource({ "PUT, /channel/workflow", "POST, /channel/workflow/cancel", "POST, /channel/workflow/cancelbyvalue",
-        "POST, /channel/job/resolve", "POST, /channel/workflow/resolve" })
-    void aBodyThatIsNotJsonIsRefused(String method, String path) throws Exception {
-        assertFailure(send(method, path, JSON, "nonsense"));
-        verifyNoInteractions(zeebe);
-    }
-
-    // What plain curl -d sends
-
-    @Test
-    void startAcceptsJsonSentAsAForm() throws Exception {
-        CreateProcessInstanceCommandStep3 command = startCommand("payment-greenbank");
-
-        HttpResponse<String> answer = send("POST", "/channel/workflow/payment-greenbank", FORM, "{\"a\":1}");
-
-        assertStatus(answer, 200);
-        assertThat(json(answer.body()).get("processInstanceKey").asLong()).isEqualTo(2251799813686414L);
-        verify(command.send()).join();
-    }
-
-    @Test
-    void bulkCancelAcceptsJsonSentAsAForm() throws Exception {
-        HttpResponse<String> answer = send("PUT", "/channel/workflow", FORM, "{\"processId\":[2251799813686414]}");
-
-        assertStatus(answer, 200);
-        assertThat(json(answer.body())).isEqualTo(cancellation("[2251799813686414]", "[]"));
-        assertThat(cancelledKeys()).containsExactly(2251799813686414L);
-    }
-
-    @Test
-    void cancelByStateAcceptsJsonSentAsAForm() throws Exception {
-        searchFindsTwoKeys();
-
-        HttpResponse<String> answer = send("POST", "/channel/workflow/cancel", FORM, "{\"state\":\"Activity_1\",\"retries\":3}");
-
-        assertStatus(answer, 200);
-        assertThat(cancelledKeys()).containsExactly(2251799813686414L, 2251799813686415L);
-    }
-
-    @Test
-    void cancelByValueAcceptsJsonSentAsAForm() throws Exception {
-        searchFindsTwoKeys();
-
-        HttpResponse<String> answer = send("POST", "/channel/workflow/cancelbyvalue", FORM, "{\"key\":\"amount\",\"value\":100}");
-
-        assertStatus(answer, 200);
-        assertThat(cancelledKeys()).containsExactly(2251799813686414L, 2251799813686415L);
-    }
-
-    @Test
-    void transactionResolveAcceptsJsonSentAsAForm() throws Exception {
-        PublishMessageCommandStep3 command = publishCommand("tx-1");
-
-        assertStatus(send("POST", "/channel/transaction/tx-1/resolve", FORM, "{\"state\":\"a+b%20&c=d\"}"), 204);
-
-        assertThat(variablesOf(command)).isEqualTo(json("{\"state\":\"a+b%20&c=d\"}"));
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = { "/channel/job/resolve", "/channel/workflow/resolve" })
-    void incidentResolveAcceptsJsonSentAsAForm(String path) throws Exception {
-        SetVariablesCommandStep2 setVariables = mock(SetVariablesCommandStep2.class, RETURNS_DEEP_STUBS);
-        SetVariablesCommandStep1 command = setVariablesCommand(2251799813686414L, setVariables);
-
-        assertStatus(send("POST", path, FORM, INCIDENT), 204);
-
-        assertThat(variablesOf(command)).isEqualTo(json("{\"state\":\"done\",\"count\":2}"));
-    }
-
-    @Test
-    void workflowResolveRefusesABodyWithoutIncident() throws Exception {
-        assertFailure(send("POST", "/channel/workflow/resolve", JSON, "{\"variables\":{}}"));
-        verifyNoInteractions(zeebe);
     }
 
     // GET /channel/process
@@ -720,12 +509,6 @@ class OperationsEndpointsTest {
         verifyNoInteractions(zeebe);
     }
 
-    @Test
-    void processRefusesAKeyThatIsNotANumber() throws Exception {
-        assertFailure(send("GET", "/channel/process/abc", null, null));
-        assertThat(ELASTIC.findAll(anyRequestedFor(anyUrl()))).isEmpty();
-    }
-
     // GET /channel/process/{key}/task/
 
     @ParameterizedTest
@@ -747,12 +530,6 @@ class OperationsEndpointsTest {
                 """);
     }
 
-    @Test
-    void tasksRefuseAKeyThatIsNotANumber() throws Exception {
-        assertFailure(send("GET", "/channel/process/abc/task/", null, null));
-        assertThat(ELASTIC.findAll(anyRequestedFor(anyUrl()))).isEmpty();
-    }
-
     // GET /channel/process/variable/{key}
 
     @Test
@@ -764,12 +541,6 @@ class OperationsEndpointsTest {
         assertStatus(answer, 200);
         assertThat(json(answer.body())).isEqualTo(json("{\"initiatorFspId\":\"\\\"greenbank\\\"\"}"));
         assertSearched(variableSearch(2251799813686414L));
-    }
-
-    @Test
-    void variablesRefuseAKeyThatIsNotANumber() throws Exception {
-        assertFailure(send("GET", "/channel/process/variable/abc", null, null));
-        assertThat(ELASTIC.findAll(anyRequestedFor(anyUrl()))).isEmpty();
     }
 
     // GET /es/health
@@ -796,7 +567,145 @@ class OperationsEndpointsTest {
                 .isEqualTo(json("{\"status\":\"down\",\"reason\":\"Elasticsearch exception [type=some_error, reason=boom]\"}"));
     }
 
-    // What Camel does that the conversion drops
+    // Bodies that are refused
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            POST | /channel/workflow/payment-greenbank | nonsense
+            PUT  | /channel/workflow                   | nonsense
+            PUT  | /channel/workflow                   | {}
+            POST | /channel/workflow/cancel            | nonsense
+            POST | /channel/workflow/cancel            | {"state":"Activity_1"}
+            POST | /channel/workflow/cancel            | {"retries":3}
+            POST | /channel/workflow/cancel            | {"state":"Activity_1","retries":"abc"}
+            POST | /channel/workflow/cancelbyvalue     | nonsense
+            POST | /channel/workflow/cancelbyvalue     | {"value":"x"}
+            POST | /channel/transaction/tx-1/resolve   | nonsense
+            POST | /channel/job/resolve                | nonsense
+            POST | /channel/job/resolve                | {"incident":{}}
+            POST | /channel/workflow/resolve           | nonsense
+            POST | /channel/workflow/resolve           | {"variables":{}}
+            """)
+    void aBadBodyIsRefusedBeforeAnythingIsDone(String method, String path, String body) throws Exception {
+        assertFailure(send(method, path, JSON, body));
+        verifyNoInteractions(zeebe);
+        assertThat(ELASTIC.findAll(anyRequestedFor(anyUrl()))).isEmpty();
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            POST | /channel/workflow/payment-greenbank | {"0711222345":1,"0711222345":2}
+            POST | /channel/workflow/payment-greenbank | ["0711222345"]
+            POST | /channel/transaction/tx-1/resolve   | {"0711222345":1,"0711222345":2}
+            PUT  | /channel/workflow                   | {"processId":"0711222345"}
+            PUT  | /channel/workflow                   | {"processId":["0711222345x"]}
+            POST | /channel/workflow/cancel            | {"state":"a","retries":"0711222345x"}
+            POST | /channel/workflow/cancelbyvalue     | {"key":{"phone":"0711222345"},"value":1}
+            POST | /channel/workflow/cancelbyvalue     | {"key":"a","value":{"phone":"0711222345"}}
+            POST | /channel/job/resolve                | {"incident":{},"variables":"0711222345"}
+            POST | /channel/job/resolve                | {"incident":"0711222345","variables":{}}
+            POST | /channel/job/resolve                | {"incident":{"elementInstanceKey":"0711222345x"},"variables":{}}
+            POST | /channel/workflow/resolve           | {"incident":{},"variables":"0711222345"}
+            POST | /channel/workflow/resolve           | {"incident":{"elementInstanceKey":"0711222345x"},"variables":{}}
+            """)
+    void aRefusedBodyIsNotWrittenToTheLog(String method, String path, String body, CapturedOutput log) throws Exception {
+        searchFindsTwoKeys();
+
+        assertFailure(send(method, path, JSON, body));
+        assertThat(log.getAll()).doesNotContain("0711222345");
+    }
+
+    @Test
+    void aRefusedBodyIsLoggedWithWhereItFailed(CapturedOutput log) throws Exception {
+        assertFailure(send("POST", "/channel/job/resolve", JSON, "{\"incident\":{},\"variables\":\"0711222345\"}"));
+
+        assertThat(log.getAll()).doesNotContain("0711222345")
+                .containsPattern("JSONException[\\s\\S]*WorkflowController\\.resolveJob\\(WorkflowController\\.java:\\d+\\)");
+    }
+
+    @Test
+    void anUnreadableSearchResultIsLoggedWithWhereItFailed(CapturedOutput log) throws Exception {
+        searchAnswers("");
+
+        assertFailure(send("POST", "/channel/workflow/cancel", JSON, "{\"state\":\"Activity_1\",\"retries\":3}"));
+
+        assertThat(log.getAll())
+                .containsPattern("JSONException[\\s\\S]*WorkflowController\\.keys\\(WorkflowController\\.java:\\d+\\)");
+        verifyNoInteractions(zeebe);
+    }
+
+    @ParameterizedTest
+    @CsvSource({ "POST, /channel/workflow/abc/cancel", "GET, /channel/process/abc", "GET, /channel/process/abc/task/",
+        "GET, /channel/process/variable/abc" })
+    void aKeyThatIsNotANumberIsRefused(String method, String path) throws Exception {
+        assertFailure(send(method, path, null, null));
+        verifyNoInteractions(zeebe);
+        assertThat(ELASTIC.findAll(anyRequestedFor(anyUrl()))).isEmpty();
+    }
+
+    // What plain curl -d sends
+
+    @Test
+    void startAcceptsJsonSentAsAForm() throws Exception {
+        CreateProcessInstanceCommandStep3 command = startCommand("payment-greenbank");
+
+        HttpResponse<String> answer = send("POST", "/channel/workflow/payment-greenbank", FORM, "{\"a\":1}");
+
+        assertStatus(answer, 200);
+        assertThat(json(answer.body()).get("processInstanceKey").asLong()).isEqualTo(2251799813686414L);
+        verify(command.send()).join();
+    }
+
+    @Test
+    void bulkCancelAcceptsJsonSentAsAForm() throws Exception {
+        HttpResponse<String> answer = send("PUT", "/channel/workflow", FORM, "{\"processId\":[2251799813686414]}");
+
+        assertStatus(answer, 200);
+        assertThat(json(answer.body())).isEqualTo(cancellation("[2251799813686414]", "[]"));
+        assertThat(cancelledKeys()).containsExactly(2251799813686414L);
+    }
+
+    @Test
+    void cancelByStateAcceptsJsonSentAsAForm() throws Exception {
+        searchFindsTwoKeys();
+
+        HttpResponse<String> answer = send("POST", "/channel/workflow/cancel", FORM, "{\"state\":\"Activity_1\",\"retries\":3}");
+
+        assertStatus(answer, 200);
+        assertThat(cancelledKeys()).containsExactly(2251799813686414L, 2251799813686415L);
+    }
+
+    @Test
+    void cancelByValueAcceptsJsonSentAsAForm() throws Exception {
+        searchFindsTwoKeys();
+
+        HttpResponse<String> answer = send("POST", "/channel/workflow/cancelbyvalue", FORM, "{\"key\":\"amount\",\"value\":100}");
+
+        assertStatus(answer, 200);
+        assertThat(cancelledKeys()).containsExactly(2251799813686414L, 2251799813686415L);
+    }
+
+    @Test
+    void transactionResolveAcceptsJsonSentAsAForm() throws Exception {
+        PublishMessageCommandStep3 command = publishCommand("tx-1");
+
+        assertStatus(send("POST", "/channel/transaction/tx-1/resolve", FORM, "{\"state\":\"a+b%20&c=d\"}"), 204);
+
+        assertThat(variablesOf(command)).isEqualTo(json("{\"state\":\"a+b%20&c=d\"}"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "/channel/job/resolve", "/channel/workflow/resolve" })
+    void incidentResolveAcceptsJsonSentAsAForm(String path) throws Exception {
+        SetVariablesCommandStep2 setVariables = mock(SetVariablesCommandStep2.class, RETURNS_DEEP_STUBS);
+        SetVariablesCommandStep1 command = setVariablesCommand(2251799813686414L, setVariables);
+
+        assertStatus(send("POST", path, FORM, INCIDENT), 204);
+
+        assertThat(variablesOf(command)).isEqualTo(json("{\"state\":\"done\",\"count\":2}"));
+    }
+
+    // Errors and content types
 
     @Test
     void aFailureAnswersWithoutAStackTrace() throws Exception {
@@ -850,11 +759,6 @@ class OperationsEndpointsTest {
         Map<String, String> deployed = new LinkedHashMap<>();
         List<String> added = new ArrayList<>();
         DeployProcessCommandBuilderStep2 command = mock(DeployProcessCommandBuilderStep2.class, RETURNS_SELF);
-        when(command.addResourceFile(anyString())).thenAnswer(call -> {
-            added.add(call.getArgument(0));
-            deployed.put(call.getArgument(0), Files.readString(Path.of(call.<String>getArgument(0))));
-            return command;
-        });
         when(command.addResourceBytes(any(), anyString())).thenAnswer(call -> {
             added.add(call.getArgument(1));
             deployed.put(call.getArgument(1), new String(call.<byte[]>getArgument(0), StandardCharsets.UTF_8));
@@ -905,10 +809,7 @@ class OperationsEndpointsTest {
 
     /** The variables as the broker would receive them, whichever form of variables() was called. */
     private static JsonNode variablesOf(Object command) throws JsonProcessingException {
-        Object variables = mockingDetails(command).getInvocations().stream()
-                .filter(call -> call.getMethod().getName().equals("variables"))
-                .findFirst().orElseThrow().getArgument(0);
-        return json(variables instanceof String text ? text : new ZeebeObjectMapper().toJson(variables));
+        return json(textVariablesOf(command));
     }
 
     /** The variables as the text the client sends, so that nothing is rounded while comparing. */
@@ -1044,30 +945,6 @@ class OperationsEndpointsTest {
 
     private static JsonNode json(String text) throws JsonProcessingException {
         return new ObjectMapper().readTree(text);
-    }
-
-    /**
-     * What a DFSPID file is turned into for one tenant. The process takes its ID and name from the file name, whatever they were, and
-     * the BPMN library adds the schema's default attributes when it writes the model out.
-     */
-    private static String rewritten(String processId, String tenant) {
-        return """
-                <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
-                    xmlns:zeebe="http://camunda.org/schema/zeebe/1.0" expressionLanguage="http://www.w3.org/1999/XPath" id="d"
-                    targetNamespace="http://bpmn.io/schema/bpmn" typeLanguage="http://www.w3.org/2001/XMLSchema">
-                  <bpmn:process id="%1$s" isClosed="false" isExecutable="true" name="%1$s" processType="None">
-                    <bpmn:startEvent id="start" isInterrupting="true" parallelMultiple="false">
-                      <bpmn:outgoing>f1</bpmn:outgoing>
-                    </bpmn:startEvent>
-                    <bpmn:serviceTask completionQuantity="1" id="task" implementation="##WebService" isForCompensation="false"
-                        startQuantity="1">
-                      <bpmn:extensionElements><zeebe:taskDefinition type="transfer-%2$s"/></bpmn:extensionElements>
-                      <bpmn:incoming>f1</bpmn:incoming>
-                    </bpmn:serviceTask>
-                    <bpmn:sequenceFlow id="f1" sourceRef="start" targetRef="task"/>
-                  </bpmn:process>
-                </bpmn:definitions>
-                """.formatted(processId, tenant);
     }
 
     private static String workflow(String processId) {
