@@ -27,6 +27,14 @@ class ImportFailuresTest {
     }
 
     @Test
+    void aPostgresDeadlockOrLockTimeoutIsTransient() {
+        assertTrue(ImportFailures.isTransient(new SQLException("deadlock detected", "40P01")));
+        assertTrue(ImportFailures.isTransient(new SQLException("could not obtain lock", "55P03")));
+        assertTrue(ImportFailures.isTransient(new RuntimeException(new SQLException("deadlock detected", "40P01"))));
+        assertFalse(ImportFailures.isTransient(new SQLException("duplicate key value", "23505")));
+    }
+
+    @Test
     void aRecordThatCantImportIsPermanent() {
         assertFalse(ImportFailures.isTransient(new DataIntegrityViolationException("duplicate",
                 new SQLIntegrityConstraintViolationException("Duplicate entry 'x'", "23000", 1062))));
